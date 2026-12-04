@@ -1,0 +1,82 @@
+{
+  "name": "booking-waha-m3p9tz",
+  "services": {
+    "waha": {
+      "container_name": "waha",
+      "environment": [
+        "WHATSAPP_HOOK_URL=${WHATSAPP_HOOK_URL}",
+        "WHATSAPP_HOOK_CUSTOM_HEADERS=${WHATSAPP_HOOK_CUSTOM_HEADERS}",
+        "WAHA_API_KEY=${WAHA_API_KEY}",
+        "WAHA_DASHBOARD_NO_PASSWORD=true",
+        "WHATSAPP_SWAGGER_NO_PASSWORD=true",
+        "WHATSAPP_DEFAULT_ENGINE=NOWEB",
+        "WHATSAPP_RESTART_ALL_SESSIONS=true",
+        "WAHA_AUTO_START_DELAY_SECONDS=5",
+        "WAHA_RESTART_ALL_SESSIONS=true",
+        "WHATSAPP_HOOK_EVENTS=session.status",
+        "WHATSAPP_FILES_LIFETIME=0",
+        "WHATSAPP_FILES_FOLDER=/app/.media"
+      ],
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "wget --spider -q http://localhost:3000 || exit 1"
+        ],
+        "timeout": "5s",
+        "interval": "5s",
+        "retries": 10
+      },
+      "image": "devlikeapro/waha:latest-2026.9.1@sha256:41283bd89922ec3f722e5a772b844c451634d4aa72e9c34043c3480184f970fe",
+      "labels": [
+        "dokploy.organization.id=org-fixture",
+        "dokploy.project.id=prj-booking",
+        "dokploy.project=Booking",
+        "dokploy.environment.id=env-booking-prod",
+        "dokploy.environment=production",
+        "dokploy.application.id=cmp-booking-waha",
+        "dokploy.application=booking-waha",
+        "dokploy.service=waha"
+      ],
+      "networks": {
+        "dokploy-network": null
+      },
+      "ports": [
+        {
+          "mode": "ingress",
+          "target": 3000,
+          "published": "33000",
+          "protocol": "tcp"
+        }
+      ],
+      "restart": "always",
+      "volumes": [
+        {
+          "type": "volume",
+          "source": "sessions",
+          "target": "/app/.sessions",
+          "volume": {}
+        },
+        {
+          "type": "volume",
+          "source": "media",
+          "target": "/app/.media",
+          "volume": {}
+        }
+      ]
+    }
+  },
+  "networks": {
+    "dokploy-network": {
+      "name": "dokploy-network",
+      "external": true
+    }
+  },
+  "volumes": {
+    "sessions": {
+      "name": "booking-waha-m3p9tz_sessions"
+    },
+    "media": {
+      "name": "booking-waha-m3p9tz_media"
+    }
+  }
+}

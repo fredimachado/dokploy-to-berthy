@@ -1,0 +1,10 @@
+{
+  "id": "wss1",
+  "serverIp": "10.0.0.5",
+  "certificateType": "none",
+  "https": false,
+  "host": null,
+  "letsEncryptEmail": null,
+  "enableDockerCleanup": true,
+  "logCleanupCron": "0 0 * * *"
+}

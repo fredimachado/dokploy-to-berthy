@@ -1,0 +1,32 @@
+[
+  {
+    "destinationId": "dst-r2",
+    "name": "R2",
+    "provider": "Cloudflare",
+    "accessKey": "fakeR2AccessKey0123456789abcdef",
+    "secretAccessKey": "fakeR2SecretKey0123456789abcdef0123456789abcdef0123",
+    "bucket": "booking-logs",
+    "region": "OC",
+    "endpoint": "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
+    "additionalFlags": [],
+    "encryptionEnabled": false,
+    "encryptionKey": null,
+    "organizationId": "org-fixture",
+    "createdAt": "2026-03-06T00:00:00.000Z"
+  },
+  {
+    "destinationId": "dst-other",
+    "name": "Other bucket",
+    "provider": "AWS",
+    "accessKey": "fakeOtherAccessKey",
+    "secretAccessKey": "fakeOtherSecretKey0123456789",
+    "bucket": "other",
+    "region": "us-east-1",
+    "endpoint": "https://s3.amazonaws.com",
+    "additionalFlags": [],
+    "encryptionEnabled": false,
+    "encryptionKey": null,
+    "organizationId": "org-fixture",
+    "createdAt": "2026-03-06T00:00:00.000Z"
+  }
+]

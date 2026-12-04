@@ -1,0 +1,18 @@
+[
+  {
+    "Id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "RepoTags": [
+      "ghcr.io/acme/booking-api:latest"
+    ],
+    "RepoDigests": [
+      "ghcr.io/acme/booking-api@sha256:ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12ab12"
+    ]
+  },
+  {
+    "Id": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "RepoTags": [],
+    "RepoDigests": [
+      "devlikeapro/waha@sha256:41283bd89922ec3f722e5a772b844c451634d4aa72e9c34043c3480184f970fe"
+    ]
+  }
+]

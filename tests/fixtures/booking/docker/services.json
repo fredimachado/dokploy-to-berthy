@@ -1,0 +1,307 @@
+[
+  {
+    "ID": "svc-dokploy",
+    "Version": {
+      "Index": 1234
+    },
+    "CreatedAt": "2026-06-01T10:00:00Z",
+    "UpdatedAt": "2026-11-20T10:00:00Z",
+    "Spec": {
+      "Name": "dokploy",
+      "Labels": {},
+      "TaskTemplate": {
+        "ContainerSpec": {
+          "Image": "dokploy/dokploy:v0.31.8",
+          "Labels": {},
+          "Env": [
+            "ADVERTISE_ADDR=10.0.0.5",
+            "BETTER_AUTH_SECRET_FILE=/run/secrets/dokploy_auth_secret"
+          ],
+          "Mounts": [],
+          "Isolation": "default"
+        },
+        "Resources": {
+          "Limits": {},
+          "Reservations": {}
+        },
+        "RestartPolicy": {
+          "Condition": "on-failure",
+          "Delay": 5000000000,
+          "MaxAttempts": 10
+        },
+        "Placement": {},
+        "Networks": [
+          {
+            "Target": "net-dokploy"
+          }
+        ],
+        "ForceUpdate": 3,
+        "Runtime": "container"
+      },
+      "Mode": {
+        "Replicated": {
+          "Replicas": 1
+        }
+      },
+      "UpdateConfig": {
+        "Parallelism": 1,
+        "FailureAction": "pause",
+        "Order": "stop-first"
+      },
+      "EndpointSpec": {
+        "Mode": "vip",
+        "Ports": [
+          {
+            "Protocol": "tcp",
+            "TargetPort": 3000,
+            "PublishedPort": 3000,
+            "PublishMode": "host"
+          }
+        ]
+      }
+    },
+    "Endpoint": {
+      "Spec": {
+        "Mode": "vip",
+        "Ports": [
+          {
+            "Protocol": "tcp",
+            "TargetPort": 3000,
+            "PublishedPort": 3000,
+            "PublishMode": "host"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "ID": "svc-dokploy-postgres",
+    "Version": {
+      "Index": 1234
+    },
+    "CreatedAt": "2026-06-01T10:00:00Z",
+    "UpdatedAt": "2026-11-20T10:00:00Z",
+    "Spec": {
+      "Name": "dokploy-postgres",
+      "Labels": {},
+      "TaskTemplate": {
+        "ContainerSpec": {
+          "Image": "postgres:16",
+          "Labels": {},
+          "Env": [
+            "POSTGRES_USER=dokploy",
+            "POSTGRES_DB=dokploy",
+            "POSTGRES_PASSWORD_FILE=/run/secrets/dokploy_postgres_password"
+          ],
+          "Mounts": [],
+          "Isolation": "default"
+        },
+        "Resources": {
+          "Limits": {},
+          "Reservations": {}
+        },
+        "RestartPolicy": {
+          "Condition": "on-failure",
+          "Delay": 5000000000,
+          "MaxAttempts": 10
+        },
+        "Placement": {},
+        "Networks": [
+          {
+            "Target": "net-dokploy"
+          }
+        ],
+        "ForceUpdate": 3,
+        "Runtime": "container"
+      },
+      "Mode": {
+        "Replicated": {
+          "Replicas": 1
+        }
+      },
+      "UpdateConfig": {
+        "Parallelism": 1,
+        "FailureAction": "pause",
+        "Order": "stop-first"
+      },
+      "EndpointSpec": {
+        "Mode": "vip",
+        "Ports": []
+      }
+    },
+    "Endpoint": {
+      "Spec": {
+        "Mode": "vip",
+        "Ports": []
+      }
+    }
+  },
+  {
+    "ID": "svc-dokploy-redis",
+    "Version": {
+      "Index": 1234
+    },
+    "CreatedAt": "2026-06-01T10:00:00Z",
+    "UpdatedAt": "2026-11-20T10:00:00Z",
+    "Spec": {
+      "Name": "dokploy-redis",
+      "Labels": {},
+      "TaskTemplate": {
+        "ContainerSpec": {
+          "Image": "redis:7",
+          "Labels": {},
+          "Env": [],
+          "Mounts": [],
+          "Isolation": "default"
+        },
+        "Resources": {
+          "Limits": {},
+          "Reservations": {}
+        },
+        "RestartPolicy": {
+          "Condition": "on-failure",
+          "Delay": 5000000000,
+          "MaxAttempts": 10
+        },
+        "Placement": {},
+        "Networks": [
+          {
+            "Target": "net-dokploy"
+          }
+        ],
+        "ForceUpdate": 3,
+        "Runtime": "container"
+      },
+      "Mode": {
+        "Replicated": {
+          "Replicas": 1
+        }
+      },
+      "UpdateConfig": {
+        "Parallelism": 1,
+        "FailureAction": "pause",
+        "Order": "stop-first"
+      },
+      "EndpointSpec": {
+        "Mode": "vip",
+        "Ports": []
+      }
+    },
+    "Endpoint": {
+      "Spec": {
+        "Mode": "vip",
+        "Ports": []
+      }
+    }
+  },
+  {
+    "ID": "svc-booking-api",
+    "Version": {
+      "Index": 1234
+    },
+    "CreatedAt": "2026-06-01T10:00:00Z",
+    "UpdatedAt": "2026-11-20T10:00:00Z",
+    "Spec": {
+      "Name": "booking-api-x7k2qd",
+      "Labels": {},
+      "TaskTemplate": {
+        "ContainerSpec": {
+          "Image": "ghcr.io/acme/booking-api:latest",
+          "Labels": {
+            "dokploy.organization.id": "org-fixture",
+            "dokploy.project.id": "prj-booking",
+            "dokploy.project": "Booking",
+            "dokploy.environment.id": "env-booking-prod",
+            "dokploy.environment": "production",
+            "dokploy.application.id": "app-booking-api",
+            "dokploy.application": "booking-api"
+          },
+          "Env": [
+            "AllowedHosts=api.booking.example.com;localhost;127.0.0.1;booking-api-x7k2qd",
+            "ConnectionStrings__Database=User Id=postgres.abcdefghijklmnopqrst;Server=aws-0-eu-central-1.pooler.supabase.com;Port=5432;Database=postgres;Password=fake-db-pw-Hx83kQ2m",
+            "Jwt__IssuerSigningKey=fakeJwtSigningKeyQ2FyZGlvVGVubmlzSnd0MDEyMzQ1Njc4OQ",
+            "PushServiceClient__PrivateKey=fakeVapidPriv8sK2mQ9xT4bN7vL1cR5wZ3yH6jF0dG",
+            "SessionSigningSettings__SecretKey=fake-session-7f3a9c2e8b1d4f6a0c5e9b3d7a1f4c8e",
+            "ScheduleProcess__ApiKey=fake-sched-key-4b8e1f9a2c7d3e6b0a5f8c1d9e2b7a4f",
+            "WhatsAppWebhook__User=whatsapp",
+            "WhatsAppWebhook__Password=fake-hook-pass-9Xq2Lm7Rt4Vw",
+            "Waha__BaseUrl=http://waha:3000",
+            "Waha__ApiKey=fake-waha-key-2d9f4b7e1a8c3f6d0b5e9a2c7f4d1b8e",
+            "TZ=Europe/Lisbon"
+          ],
+          "Mounts": [
+            {
+              "Type": "volume",
+              "Source": "booking-api-logs",
+              "Target": "/app/.logs"
+            }
+          ],
+          "Isolation": "default",
+          "Healthcheck": {
+            "Test": [
+              "CMD",
+              "curl",
+              "-f",
+              "http://localhost:8080/health"
+            ],
+            "Interval": 30000000000,
+            "Timeout": 3000000000,
+            "StartPeriod": 30000000000,
+            "Retries": 3
+          }
+        },
+        "Resources": {
+          "Limits": {},
+          "Reservations": {}
+        },
+        "RestartPolicy": {
+          "Condition": "on-failure",
+          "Delay": 5000000000,
+          "MaxAttempts": 10
+        },
+        "Placement": {},
+        "Networks": [
+          {
+            "Target": "net-dokploy"
+          }
+        ],
+        "ForceUpdate": 3,
+        "Runtime": "container"
+      },
+      "Mode": {
+        "Replicated": {
+          "Replicas": 1
+        }
+      },
+      "UpdateConfig": {
+        "Parallelism": 1,
+        "FailureAction": "pause",
+        "Order": "start-first"
+      },
+      "EndpointSpec": {
+        "Mode": "vip",
+        "Ports": [
+          {
+            "Protocol": "tcp",
+            "TargetPort": 8080,
+            "PublishedPort": 5143,
+            "PublishMode": "ingress"
+          }
+        ]
+      }
+    },
+    "Endpoint": {
+      "Spec": {
+        "Mode": "vip",
+        "Ports": [
+          {
+            "Protocol": "tcp",
+            "TargetPort": 8080,
+            "PublishedPort": 5143,
+            "PublishMode": "ingress"
+          }
+        ]
+      }
+    }
+  }
+]

@@ -1,0 +1,17 @@
+{
+  "environmentId": "env-booking-prod",
+  "name": "production",
+  "description": "Default production environment",
+  "createdAt": "2026-03-01T00:00:00.000Z",
+  "env": "",
+  "projectId": "prj-booking",
+  "isDefault": true,
+  "project": {
+    "projectId": "prj-booking",
+    "name": "Booking",
+    "description": null,
+    "createdAt": "2026-03-01T00:00:00.000Z",
+    "organizationId": "org-fixture",
+    "env": ""
+  }
+}

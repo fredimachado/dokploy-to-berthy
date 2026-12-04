@@ -1,0 +1,37 @@
+[
+  {
+    "Name": "booking-api-logs",
+    "Driver": "local",
+    "Mountpoint": "/var/lib/docker/volumes/booking-api-logs/_data",
+    "Labels": {},
+    "Options": null,
+    "Scope": "local",
+    "CreatedAt": "2026-03-02T11:00:00Z"
+  },
+  {
+    "Name": "booking-waha-m3p9tz_sessions",
+    "Driver": "local",
+    "Mountpoint": "/var/lib/docker/volumes/booking-waha-m3p9tz_sessions/_data",
+    "Labels": {
+      "com.docker.compose.project": "booking-waha-m3p9tz",
+      "com.docker.compose.volume": "sessions",
+      "com.docker.compose.version": "2.40.3"
+    },
+    "Options": null,
+    "Scope": "local",
+    "CreatedAt": "2026-03-02T11:00:00Z"
+  },
+  {
+    "Name": "booking-waha-m3p9tz_media",
+    "Driver": "local",
+    "Mountpoint": "/var/lib/docker/volumes/booking-waha-m3p9tz_media/_data",
+    "Labels": {
+      "com.docker.compose.project": "booking-waha-m3p9tz",
+      "com.docker.compose.volume": "media",
+      "com.docker.compose.version": "2.40.3"
+    },
+    "Options": null,
+    "Scope": "local",
+    "CreatedAt": "2026-03-02T11:00:00Z"
+  }
+]

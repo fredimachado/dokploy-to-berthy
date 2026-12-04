@@ -1,0 +1,24 @@
+{
+  "success": true,
+  "result": {
+    "tunnel_id": "6f1c2b4a-8d3e-4f5a-9b7c-1e2d3f4a5b6c",
+    "version": 7,
+    "config": {
+      "ingress": [
+        {
+          "hostname": "api.booking.example.com",
+          "service": "http://localhost:5143",
+          "originRequest": {}
+        },
+        {
+          "hostname": "admin.otherproject.example",
+          "service": "http://localhost:4000",
+          "originRequest": {}
+        },
+        {
+          "service": "http_status:404"
+        }
+      ]
+    }
+  }
+}

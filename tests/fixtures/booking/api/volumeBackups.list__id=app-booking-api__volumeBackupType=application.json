@@ -1,0 +1,23 @@
+[
+  {
+    "volumeBackupId": "vb1",
+    "name": "Daily backup",
+    "volumeName": "booking-api-logs",
+    "prefix": "booking",
+    "serviceType": "application",
+    "appName": "volumeBackup-x1",
+    "serviceName": null,
+    "turnOff": false,
+    "cronExpression": "0 1 * * *",
+    "keepLatestCount": null,
+    "enabled": true,
+    "applicationId": "app-booking-api",
+    "createdAt": "2026-03-06T00:00:00.000Z",
+    "destinationId": "dst-r2",
+    "application": {
+      "applicationId": "app-booking-api",
+      "appName": "booking-api-x7k2qd",
+      "serverId": null
+    }
+  }
+]

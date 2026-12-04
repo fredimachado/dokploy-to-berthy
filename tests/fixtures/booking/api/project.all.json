@@ -1,0 +1,62 @@
+[
+  {
+    "projectId": "prj-booking",
+    "name": "Booking",
+    "description": null,
+    "createdAt": "2026-03-01T00:00:00.000Z",
+    "organizationId": "org-fixture",
+    "env": "",
+    "environments": [
+      {
+        "environmentId": "env-booking-prod",
+        "name": "production",
+        "isDefault": true,
+        "applications": [
+          {
+            "applicationId": "app-booking-api",
+            "name": "booking-api",
+            "applicationStatus": "done"
+          }
+        ],
+        "compose": [
+          {
+            "composeId": "cmp-booking-waha",
+            "name": "booking-waha",
+            "composeStatus": "done"
+          }
+        ],
+        "postgres": [],
+        "mysql": [],
+        "mariadb": [],
+        "mongo": [],
+        "redis": [],
+        "libsql": []
+      }
+    ],
+    "projectTags": []
+  },
+  {
+    "projectId": "prj-other",
+    "name": "Other Project",
+    "description": null,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "organizationId": "org-fixture",
+    "env": "",
+    "environments": [
+      {
+        "environmentId": "env-other",
+        "name": "production",
+        "isDefault": true,
+        "applications": [],
+        "compose": [],
+        "postgres": [],
+        "mysql": [],
+        "mariadb": [],
+        "mongo": [],
+        "redis": [],
+        "libsql": []
+      }
+    ],
+    "projectTags": []
+  }
+]

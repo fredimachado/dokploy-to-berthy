@@ -1,0 +1,64 @@
+[
+  {
+    "scheduleId": "sch-hourly",
+    "name": "Run schedule process",
+    "description": null,
+    "cronExpression": "0 * * * *",
+    "appName": "schedule-x1",
+    "serviceName": null,
+    "shellType": "bash",
+    "scheduleType": "application",
+    "command": "curl -X POST http://localhost:8080/admin/run-schedule-process -H \"X-Api-Key: fake-sched-key-4b8e1f9a2c7d3e6b0a5f8c1d9e2b7a4f\"",
+    "script": null,
+    "applicationId": "app-booking-api",
+    "composeId": null,
+    "serverId": null,
+    "userId": null,
+    "enabled": true,
+    "timezone": null,
+    "createdAt": "2026-03-05T00:00:00.000Z",
+    "application": {
+      "applicationId": "app-booking-api",
+      "appName": "booking-api-x7k2qd",
+      "name": "booking-api",
+      "serverId": null
+    },
+    "server": null,
+    "compose": null,
+    "deployments": [
+      {
+        "deploymentId": "d9",
+        "status": "done",
+        "createdAt": "2026-12-04T23:00:00.000Z"
+      }
+    ]
+  },
+  {
+    "scheduleId": "sch-logs",
+    "name": "Delete old logs",
+    "description": null,
+    "cronExpression": "0 0 * * *",
+    "appName": "schedule-x2",
+    "serviceName": null,
+    "shellType": "bash",
+    "scheduleType": "application",
+    "command": "find /app/.logs -type f -name \"*.txt\" -mtime +1 -exec rm {} \\;",
+    "script": null,
+    "applicationId": "app-booking-api",
+    "composeId": null,
+    "serverId": null,
+    "userId": null,
+    "enabled": true,
+    "timezone": null,
+    "createdAt": "2026-03-05T00:00:00.000Z",
+    "application": {
+      "applicationId": "app-booking-api",
+      "appName": "booking-api-x7k2qd",
+      "name": "booking-api",
+      "serverId": null
+    },
+    "server": null,
+    "compose": null,
+    "deployments": []
+  }
+]

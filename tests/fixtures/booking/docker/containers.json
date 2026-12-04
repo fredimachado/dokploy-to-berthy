@@ -1,0 +1,202 @@
+[
+  {
+    "Id": "c0ffee01api0000000000000000000000000000000000000000000000000001",
+    "Name": "/booking-api-x7k2qd.1.c0ffee01api00000000000000",
+    "Created": "2026-11-20T10:00:05Z",
+    "Image": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "State": {
+      "Status": "running",
+      "Running": true,
+      "Health": {
+        "Status": "healthy"
+      }
+    },
+    "Config": {
+      "Image": "ghcr.io/acme/booking-api:latest",
+      "Env": [
+        "AllowedHosts=api.booking.example.com;localhost;127.0.0.1;booking-api-x7k2qd",
+        "ConnectionStrings__Database=User Id=postgres.abcdefghijklmnopqrst;Server=aws-0-eu-central-1.pooler.supabase.com;Port=5432;Database=postgres;Password=fake-db-pw-Hx83kQ2m",
+        "Jwt__IssuerSigningKey=fakeJwtSigningKeyQ2FyZGlvVGVubmlzSnd0MDEyMzQ1Njc4OQ",
+        "PushServiceClient__PrivateKey=fakeVapidPriv8sK2mQ9xT4bN7vL1cR5wZ3yH6jF0dG",
+        "SessionSigningSettings__SecretKey=fake-session-7f3a9c2e8b1d4f6a0c5e9b3d7a1f4c8e",
+        "ScheduleProcess__ApiKey=fake-sched-key-4b8e1f9a2c7d3e6b0a5f8c1d9e2b7a4f",
+        "WhatsAppWebhook__User=whatsapp",
+        "WhatsAppWebhook__Password=fake-hook-pass-9Xq2Lm7Rt4Vw",
+        "Waha__BaseUrl=http://waha:3000",
+        "Waha__ApiKey=fake-waha-key-2d9f4b7e1a8c3f6d0b5e9a2c7f4d1b8e",
+        "TZ=Europe/Lisbon",
+        "PATH=/usr/local/sbin:/usr/bin"
+      ],
+      "Labels": {
+        "com.docker.swarm.service.name": "booking-api-x7k2qd",
+        "com.docker.swarm.task.name": "booking-api-x7k2qd.1"
+      }
+    },
+    "HostConfig": {
+      "NetworkMode": "default",
+      "RestartPolicy": {
+        "Name": "no"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {},
+      "Networks": {
+        "dokploy-network": {
+          "Aliases": [],
+          "DNSNames": [
+            "booking-api-x7k2qd"
+          ]
+        }
+      }
+    },
+    "Mounts": [
+      {
+        "Type": "volume",
+        "Name": "booking-api-logs",
+        "Source": "/var/lib/docker/volumes/booking-api-logs/_data",
+        "Destination": "/app/.logs",
+        "RW": true
+      }
+    ]
+  },
+  {
+    "Id": "c0ffee02aaaa000000000000000000000000000000000000000000000000002",
+    "Name": "/waha",
+    "Created": "2026-11-21T09:00:00Z",
+    "Image": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "State": {
+      "Status": "running",
+      "Running": true,
+      "Health": {
+        "Status": "healthy"
+      }
+    },
+    "Config": {
+      "Image": "devlikeapro/waha:latest-2026.9.1@sha256:41283bd89922ec3f722e5a772b844c451634d4aa72e9c34043c3480184f970fe",
+      "Env": [
+        "WHATSAPP_HOOK_URL=http://booking-api-x7k2qd:8080/admin/whatsapp-webhook",
+        "WHATSAPP_HOOK_CUSTOM_HEADERS=Authorization:Basic d2hhdHNhcHA6ZmFrZS1ob29rLXBhc3MtOVhxMkxtN1J0NFZ3",
+        "WAHA_API_KEY=fake-waha-key-2d9f4b7e1a8c3f6d0b5e9a2c7f4d1b8e",
+        "WAHA_DASHBOARD_NO_PASSWORD=true",
+        "WHATSAPP_SWAGGER_NO_PASSWORD=true",
+        "WHATSAPP_DEFAULT_ENGINE=NOWEB",
+        "WHATSAPP_RESTART_ALL_SESSIONS=true",
+        "WAHA_AUTO_START_DELAY_SECONDS=5",
+        "WAHA_RESTART_ALL_SESSIONS=true",
+        "WHATSAPP_HOOK_EVENTS=session.status",
+        "WHATSAPP_FILES_LIFETIME=0",
+        "WHATSAPP_FILES_FOLDER=/app/.media",
+        "PATH=/usr/local/bin:/usr/bin"
+      ],
+      "Labels": {
+        "com.docker.compose.project": "booking-waha-m3p9tz",
+        "com.docker.compose.service": "waha",
+        "com.docker.compose.container-number": "1",
+        "com.docker.compose.oneoff": "False",
+        "com.docker.compose.config-hash": "f01b5d5c8d3d7e50cec7ca5c1e93c73aafb4df48a56abea0138b3bb55c824333",
+        "com.docker.compose.version": "2.40.3",
+        "com.docker.compose.project.config_files": "/etc/dokploy/compose/booking-waha-m3p9tz/code/infra/waha/docker-compose.yml",
+        "com.docker.compose.project.working_dir": "/etc/dokploy/compose/booking-waha-m3p9tz/code/infra/waha",
+        "com.docker.compose.project.environment_file": "/etc/dokploy/compose/booking-waha-m3p9tz/code/infra/waha/.env",
+        "dokploy.organization.id": "org-fixture",
+        "dokploy.project.id": "prj-booking",
+        "dokploy.project": "Booking",
+        "dokploy.environment.id": "env-booking-prod",
+        "dokploy.environment": "production",
+        "dokploy.application.id": "cmp-booking-waha",
+        "dokploy.application": "booking-waha",
+        "dokploy.service": "waha"
+      },
+      "Cmd": null
+    },
+    "HostConfig": {
+      "NetworkMode": "dokploy-network",
+      "RestartPolicy": {
+        "Name": "always"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {
+        "3000/tcp": [
+          {
+            "HostIp": "0.0.0.0",
+            "HostPort": "33000"
+          },
+          {
+            "HostIp": "::",
+            "HostPort": "33000"
+          }
+        ]
+      },
+      "Networks": {
+        "dokploy-network": {
+          "Aliases": [
+            "waha",
+            "waha"
+          ],
+          "DNSNames": [
+            "waha",
+            "c0ffee02aaaa",
+            "waha"
+          ]
+        }
+      }
+    },
+    "Mounts": [
+      {
+        "Type": "volume",
+        "Name": "booking-waha-m3p9tz_sessions",
+        "Source": "/var/lib/docker/volumes/booking-waha-m3p9tz_sessions/_data",
+        "Destination": "/app/.sessions",
+        "RW": true
+      },
+      {
+        "Type": "volume",
+        "Name": "booking-waha-m3p9tz_media",
+        "Source": "/var/lib/docker/volumes/booking-waha-m3p9tz_media/_data",
+        "Destination": "/app/.media",
+        "RW": true
+      }
+    ]
+  },
+  {
+    "Id": "c0ffee03cfd0000000000000000000000000000000000000000000000000003",
+    "Name": "/cloudflared",
+    "Created": "2026-03-01T12:00:00Z",
+    "Image": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "State": {
+      "Status": "running",
+      "Running": true
+    },
+    "Config": {
+      "Image": "cloudflare/cloudflared:2025.10.0",
+      "Env": [
+        "PATH=/usr/local/bin"
+      ],
+      "Labels": {},
+      "Entrypoint": [
+        "cloudflared",
+        "--no-autoupdate"
+      ],
+      "Cmd": [
+        "tunnel",
+        "run",
+        "--token",
+        "eyJhIjoiMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJ0IjoiNmYxYzJiNGEtOGQzZS00ZjVhLTliN2MtMWUyZDNmNGE1YjZjIiwicyI6IlptRnJaUzEwZFc1dVpXd3RjMlZqY21WMExXWnZjaTEwWlhOMGN3PT0ifQ=="
+      ]
+    },
+    "HostConfig": {
+      "NetworkMode": "host",
+      "RestartPolicy": {
+        "Name": "unless-stopped"
+      }
+    },
+    "NetworkSettings": {
+      "Ports": {},
+      "Networks": {
+        "host": {}
+      }
+    },
+    "Mounts": []
+  }
+]

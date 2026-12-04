@@ -1,0 +1,1176 @@
+#!/usr/bin/env python3
+"""dokploy-draft: turn a dokploy-export folder into a draft Berthy manifest.
+
+Usage:
+  dokploy-draft EXPORT_DIR --out DIR [--project NAME] [--env NAME]
+
+Reads EXPORT_DIR/inventory.json, the Compose files under EXPORT_DIR/compose/
+and, when present, EXPORT_DIR/secrets/secrets.env. Writes:
+
+  DIR/.berthy/berthy.yml      the manifest
+  DIR/.berthy/<app>.yml       one Compose file per Compose app or database
+  DIR/MIGRATION.md            every decision the draft made, and the TODOs
+  DIR/berthy-secrets.env      (0600) the secrets the manifest reads, for
+                              `berthy secret import`; only with secrets.env
+
+The draft is a starting point. Read MIGRATION.md, resolve each TODO, then run
+`berthy config validate -e ENV --manifest-dir DIR/.berthy`.
+
+Python 3.8+, standard library. PyYAML is used to read the Compose files when
+it is installed; without it the draft uses the export's `docker compose
+config` JSON, which spells everything out in long form.
+"""
+
+import argparse
+import collections
+import json
+import os
+import re
+import sys
+
+TOOL_VERSION = "0.1.0"
+IDENT = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
+ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+LOCAL_HOSTS = ("localhost", "127.0.0.1")
+LOGGING = collections.OrderedDict([("driver", "json-file"), ("options", collections.OrderedDict([("max-size", "10m"), ("max-file", "3")]))])
+
+try:
+    import yaml  # type: ignore
+except ImportError:  # the draft falls back to config.json
+    yaml = None
+
+
+class Fatal(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# YAML output with comments. Values are plain Python data; N wraps a value
+# that carries comments.
+
+
+class N:
+    def __init__(self, value, comment=None, above=None):
+        self.value = value
+        self.comment = comment
+        self.above = [above] if isinstance(above, str) else list(above or [])
+
+
+RESERVED = {"true", "false", "yes", "no", "on", "off", "null", "y", "n", "~"}
+PLAIN = re.compile(r"^[A-Za-z0-9_./][A-Za-z0-9_./@+=,()-]*(:[A-Za-z0-9_./@+=,()-]+)*$")
+NUMBERISH = re.compile(r"^[-+]?(\d[\d_]*(\.\d*)?([eE][-+]?\d+)?|\.\d+|0x[0-9a-fA-F]+|0o[0-7]+|\d+(:\d+)+|\.inf|\.nan)$", re.I)
+
+
+def scalar(v):
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return str(v)
+    s = str(v)
+    if PLAIN.match(s) and s.lower() not in RESERVED and not NUMBERISH.match(s):
+        return s
+    return json.dumps(s, ensure_ascii=False)
+
+
+def unwrap(v):
+    return v.value if isinstance(v, N) else v
+
+
+def emit(value, indent=0):
+    """YAML lines for a mapping or list at the given indent."""
+    lines = []
+    pad = " " * indent
+    value = unwrap(value)
+    if isinstance(value, dict):
+        for k, raw in value.items():
+            node = raw if isinstance(raw, N) else N(raw)
+            for c in node.above:
+                lines.append(pad + ("# " + c if c else "#"))
+            v = node.value
+            tail = "  # " + node.comment if node.comment else ""
+            key = scalar(k)
+            if isinstance(v, dict) and v:
+                lines.append(pad + key + ":" + tail)
+                lines.extend(emit(v, indent + 2))
+            elif isinstance(v, list) and v:
+                lines.append(pad + key + ":" + tail)
+                lines.extend(emit(v, indent + 2))
+            elif isinstance(v, dict):
+                lines.append(pad + key + ": {}" + tail)
+            elif isinstance(v, list):
+                lines.append(pad + key + ": []" + tail)
+            else:
+                lines.append(pad + key + ": " + scalar(v) + tail)
+    elif isinstance(value, list):
+        for raw in value:
+            node = raw if isinstance(raw, N) else N(raw)
+            for c in node.above:
+                lines.append(pad + "# " + c)
+            v = node.value
+            tail = "  # " + node.comment if node.comment else ""
+            if isinstance(v, dict) and v:
+                sub = emit(v, indent + 2)
+                first = sub[0].lstrip(" ")
+                lines.append(pad + "- " + first + (tail if len(sub) == 1 else ""))
+                lines.extend(sub[1:])
+            elif isinstance(v, list) and v:
+                lines.append(pad + "-" + tail)
+                lines.extend(emit(v, indent + 2))
+            else:
+                lines.append(pad + "- " + (scalar(v) if not isinstance(v, (dict, list)) else ("{}" if isinstance(v, dict) else "[]")) + tail)
+    return lines
+
+
+def dump(doc, header=None):
+    out = []
+    for h in header or []:
+        out.append("# " + h if h else "#")
+    if header:
+        out.append("")
+    top = unwrap(doc)
+    first = True
+    for k, raw in top.items():
+        if not first and isinstance(unwrap(raw), (dict, list)):
+            out.append("")
+        first = False
+        out.extend(emit({k: raw}, 0))
+    return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+
+
+def slug(text, sep="-"):
+    s = re.sub(r"[^a-z0-9]+", sep, (text or "").lower()).strip(sep)
+    return s
+
+
+def ident(text, fallback):
+    s = slug(text)
+    if s and not s[0].isalnum():
+        s = s.lstrip("-_")
+    s = s[:63].rstrip("-_")
+    return s if IDENT.match(s or "") else fallback
+
+
+def tokens(text):
+    return [t for t in re.split(r"[^a-z0-9]+", (text or "").lower()) if t]
+
+
+def strip_tokens(name, drop):
+    """Drop leading tokens that name the project or the app, as long as something is left."""
+    t = tokens(name)
+    while len(t) > 1 and t[0] in drop:
+        t = t[1:]
+    return "-".join(t)
+
+
+def read_json(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def read_secrets(path):
+    values = collections.OrderedDict()
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8", newline="") as f:
+        for line in f.read().split("\n"):
+            if not line or line.startswith("#"):
+                continue
+            name, _, value = line.partition("=")
+            values[name] = value
+    return values
+
+
+def write_private(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+def write_file(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
+# ---------------------------------------------------------------------------
+# The draft
+
+
+class Draft:
+    def __init__(self, export_dir, inv, secrets, project, env_name, use_yaml=True):
+        self.dir = export_dir
+        self.inv = inv
+        self.values = secrets  # secret name -> value, or None
+        self.project = project
+        self.env = env_name
+        self.use_yaml = use_yaml and yaml is not None
+        self.todos = []  # (severity, where, text)
+        self.notes = []  # (where, text): decisions the draft made
+        self.compose_files = collections.OrderedDict()  # file name -> text
+        self.needed_secrets = collections.OrderedDict()  # secret name -> origin
+        self.extra_secret_values = {}  # template password names -> value
+        self.apps = collections.OrderedDict()
+        self.jobs = collections.OrderedDict()
+        self.backups = collections.OrderedDict()
+        self.destinations = collections.OrderedDict()
+        self.registries = collections.OrderedDict()
+        self.hostnames = collections.OrderedDict()  # app -> [hostnames]
+        self.rename = collections.OrderedDict()  # old network name -> new alias
+        self.volume_map = {}  # (dokploy app name, old volume) -> new volume name
+        self.app_of = {}  # dokploy app name -> berthy app name
+        self.kind_of = {}  # berthy app -> image|compose
+        self.role_of = {}  # berthy app -> role name (image apps)
+        self.port_of = {}  # berthy app -> port
+
+    def todo(self, where, text, severity="todo"):
+        self.todos.append((severity, where, text))
+        return "TODO: " + text
+
+    def note(self, where, text):
+        self.notes.append((where, text))
+
+    def value(self, secret_name):
+        if self.values is None or secret_name is None:
+            return None
+        return self.values.get(secret_name)
+
+    # -- names ---------------------------------------------------------------
+
+    def plan_names(self):
+        proj = self.inv["project"]["name"]
+        drop = set(tokens(proj)) | {"".join(tokens(proj)), self.project}
+        used = set()
+
+        def unique(name):
+            base, n = name, 2
+            while name in used:
+                name = "%s-%d" % (base, n)
+                n += 1
+            used.add(name)
+            return name
+
+        for a in self.inv["applications"]:
+            name = unique(ident(strip_tokens(a["name"] or a["app_name"], drop), "app"))
+            self.app_of[a["app_name"]] = name
+            self.kind_of[name] = "image"
+            role = "web" if self.find_port(a) else "worker"
+            self.role_of[name] = role
+            self.rename[a["app_name"]] = "%s-%s" % (name, role)
+        for c in self.inv["compose"]:
+            name = unique(ident(strip_tokens(c["name"] or c["app_name"], drop), "compose"))
+            self.app_of[c["app_name"]] = name
+            self.kind_of[name] = "compose"
+        for d in self.inv["databases"]:
+            name = unique(ident(strip_tokens(d["name"] or d["app_name"], drop), d["kind"]))
+            self.app_of[d["app_name"]] = name
+            self.kind_of[name] = "compose"
+            self.rename[d["app_name"]] = name
+
+    def find_port(self, a):
+        for d in a.get("domains") or []:
+            if d.get("port"):
+                return int(d["port"])
+        for cf in self.inv.get("cloudflared") or []:
+            for r in cf.get("routes") or []:
+                t = r.get("target") or {}
+                if t.get("owner") == a["app_name"] and t.get("target_port"):
+                    return int(t["target_port"])
+        for p in (a.get("docker") or {}).get("ports") or a.get("ports") or []:
+            if p.get("target"):
+                return int(p["target"])
+        return None
+
+    def rewrite_hosts(self, text):
+        """Replace Dokploy service names with Berthy network aliases."""
+        if not text:
+            return text
+        out = text
+        for old, new in self.rename.items():
+            out = re.sub(r"(?<![A-Za-z0-9.-])" + re.escape(old) + r"(?![A-Za-z0-9-]|\.[A-Za-z0-9])", new, out)
+        return out
+
+    # -- env -----------------------------------------------------------------
+
+    def env_block(self, app, entries, where):
+        plain = collections.OrderedDict()
+        secret = []
+        template = collections.OrderedDict()
+        for e in entries:
+            name = e["name"]
+            if name == "TUNNEL_TOKEN" or name.startswith("BERTHY_"):
+                self.todo(where, "env %s is reserved in Berthy; rename the variable" % name, "blocker")
+            if not ENV_NAME.match(name):
+                self.todo(where, "env %s is not a valid variable name for Berthy; rename it in the app" % name, "blocker")
+                continue
+            refs = e.get("dokploy_refs") or []
+            above = ["was %s in Dokploy" % ", ".join("${{%s}}" % r for r in refs)] if refs else []
+            if "empty" in e.get("flags", []):
+                plain[name] = N("", above=above + ["empty in Dokploy"])
+                continue
+            val = self.value(e.get("secret_name"))
+            flags = e.get("flags") or []
+            if e.get("looks_secret"):
+                tmpl = self.as_template(name, val, flags, where) if val is not None else None
+                if tmpl is not None:
+                    template[name] = N(tmpl[0], above=above + tmpl[1])
+                    continue
+                sname = e["secret_name"]
+                self.need(sname, "%s env %s" % (where, name))
+                if val is not None and self.rewrite_hosts(val) != val:
+                    self.extra_secret_values[sname] = self.rewrite_hosts(val)
+                    self.note(where, "secret %s names a Dokploy service; berthy-secrets.env has the value with the Berthy alias" % sname)
+                item = name if sname == name else {name: sname}
+                secret.append(N(item, above=above) if above else item)
+                continue
+            if val is None:
+                plain[name] = N("TODO", above=above, comment=self.todo(where, "fill in %s (the export ran without --include-secrets)" % name))
+                continue
+            new = self.rewrite_hosts(val)
+            if new != val:
+                above = above + ["was %s on Dokploy (service names became Berthy aliases)" % json.dumps(val)]
+            if "\n" in new:
+                plain[name] = N(new, comment=self.todo(where, "%s has line breaks; check it" % name))
+            else:
+                plain[name] = N(new, above=above) if above else new
+        env = collections.OrderedDict()
+        if plain:
+            env["plain"] = plain
+        if secret:
+            env["secret"] = secret
+        if template:
+            env["template"] = template
+        return env
+
+    def as_template(self, name, val, flags, where):
+        """A connection string with an embedded password becomes a template with one secret."""
+        if "connection_string_password" in flags:
+            m = re.search(r"(?i)((?:^|;)\s*(?:password|pwd)\s*=\s*)([^;]*)", val)
+        elif "url_with_password" in flags:
+            m = re.search(r"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]*:)([^@\s/]+)(?=@)", val)
+        else:
+            return None
+        if not m:
+            return None
+        password = m.group(2)
+        sname = None
+        for n, v in (self.values or {}).items():
+            if v == password and n != name:
+                sname = n
+                break
+        if sname is None:
+            sname = re.sub(r"[^A-Za-z0-9_]", "_", name).upper() + "_PASSWORD"
+            self.extra_secret_values[sname] = password
+        self.need(sname, "%s env %s password" % (where, name))
+        text = val[:m.start(2)] + "${%s}" % sname + val[m.end(2):]
+        text = self.rewrite_hosts(text)
+        if "$" in val[:m.start(2)] + val[m.end(2):]:
+            self.todo(where, "%s contains a $ outside the password; a template reads ${...} as a reference" % name)
+        return text, ["the password moved to secret %s" % sname]
+
+    def need(self, sname, origin):
+        self.needed_secrets.setdefault(sname, origin)
+
+    # -- image apps ------------------------------------------------------------
+
+    def image_app(self, a):
+        name = self.app_of[a["app_name"]]
+        where = "app %s" % name
+        role = self.role_of[name]
+        app = collections.OrderedDict()
+        app["kind"] = "image"
+        src = a["source"]
+        if src.get("type") == "docker" and src.get("image"):
+            host, repo, tag, dig = split_image(src["image"])
+            image = (host + "/" if host else "") + repo
+            app["image"] = N(image, above=["Dokploy ran %s%s" % (src["image"], self.digest_note(a))])
+            if src.get("registry_url") or src.get("password_secret"):
+                reg = host or "docker.io"
+                if src.get("password_secret"):
+                    self.registries[reg] = collections.OrderedDict([("username", src.get("username") or "TODO"),
+                                                                    ("password_secret", src["password_secret"])])
+        else:
+            guess = "ghcr.io/%s/%s" % (src.get("owner") or "OWNER", src.get("repository") or name) if src.get("type") == "github" else "registry.example.com/%s" % name
+            app["image"] = N(guess.lower(), comment=self.todo(
+                where, "Dokploy builds this app from %s (%s); Berthy deploys images only. Add a CI job that builds and pushes it, then set image" % (
+                    src.get("type"), src.get("build_type") or "dockerfile"), "blocker"))
+        ba = a.get("build_args") or {}
+        names = [x["name"] if isinstance(x, dict) else str(x) for x in (ba.get("args") or []) + (ba.get("secrets") or [])] if isinstance(ba, dict) else             [x["name"] if isinstance(x, dict) else str(x) for x in ba]
+        if names:
+            self.todo(where, "Dokploy built the image with build args or secrets %s; the CI build needs them (values in the export's secrets file)" % ", ".join(names))
+        deps = self.depends_on(name, a)
+        if deps:
+            app["depends_on"] = deps
+        docker = a.get("docker") or {}
+        r = collections.OrderedDict()
+        port = self.find_port(a)
+        if port:
+            r["port"] = port
+            self.port_of[name] = port
+        repl = docker.get("replicas") or a.get("dokploy_settings", {}).get("replicas")
+        if repl and int(repl) > 1:
+            r["replicas"] = int(repl)
+        settings = a.get("dokploy_settings") or {}
+        if settings.get("command"):
+            r["entrypoint"] = N(["sh", "-c", settings["command"]], above=["Dokploy's command (replaces the image's entrypoint in Swarm)"])
+            self.todo(where, "check entrypoint: Dokploy's command was a string, the draft wraps it in sh -c")
+        if settings.get("args"):
+            r["command"] = list(settings["args"])
+        vols, rw = self.role_volumes(a, name, where)
+        if vols:
+            r["volumes"] = vols
+        hosts = self.app_hostnames(a, name, where)
+        if hosts:
+            if port:
+                r["hostnames"] = hosts
+            else:
+                self.todo(where, "hostnames %s need a port; the draft found none" % ", ".join(hosts), "blocker")
+        hc = docker.get("healthcheck")
+        if hc and hc.get("test") and hc["test"][0] in ("CMD", "CMD-SHELL"):
+            h = collections.OrderedDict([("test", hc["test"])])
+            for k in ("interval", "timeout", "start_period", "start_interval"):
+                if hc.get(k):
+                    h[k] = hc[k]
+            if hc.get("retries"):
+                h["retries"] = hc["retries"]
+            r["health"] = h
+        elif hc and hc.get("test") and hc["test"][0] == "NONE":
+            r["health"] = N(collections.OrderedDict([("uptime", "20s")]), above=["Dokploy disabled the health check"])
+        res = docker.get("resources") or {}
+        rr = collections.OrderedDict()
+        if res.get("cpu_limit"):
+            rr["cpu"] = str(res["cpu_limit"])
+        if res.get("memory_limit"):
+            rr["memory"] = res["memory_limit"]
+        if rr:
+            r["resources"] = rr
+        if res.get("cpu_reservation") or res.get("memory_reservation"):
+            self.note(where, "Dokploy set CPU or memory reservations; Berthy has limits only")
+        if docker.get("update_order") == "start-first" and rw:
+            app["deploy"] = N(collections.OrderedDict([("order", "start-first")]), above=[
+                "Dokploy updated this service start-first. With a read-write volume Berthy",
+                "defaults to stop-first; keep start-first only if two versions may write it at once."])
+            self.todo(where, "decide deploy.order: start-first keeps Dokploy's behaviour, stop-first is safer for the volume")
+        app["roles"] = collections.OrderedDict([(role, r)])
+        app["env"] = self.env_block(name, a.get("env") or [], where)
+        if not app["env"]:
+            del app["env"]
+        self.other_settings(a, where)
+        self.apps[name] = app
+        self.schedules_to_jobs(a, name, where, image=True)
+        self.volume_backups(a, name, where)
+
+    def digest_note(self, a):
+        d = (a.get("docker") or {}).get("image_digests") or []
+        return ", digest %s" % d[0].split("@")[-1] if d else ""
+
+    def role_volumes(self, a, name, where):
+        out, rw = [], False
+        proj = self.inv["project"]["name"]
+        drop = set(tokens(proj)) | {"".join(tokens(proj)), self.project} | set(tokens(name))
+        for m in a.get("mounts") or []:
+            if m["type"] == "volume":
+                new = ident(strip_tokens(m["volume_name"], drop), "data")
+                self.volume_map[(a["app_name"], m["volume_name"])] = new
+                docker_name = "%s-%s_%s" % (self.project, self.env, new)
+                out.append(N("%s:%s" % (new, m["mount_path"]), comment="Docker name %s; was %s on Dokploy" % (docker_name, m["volume_name"])))
+                self.todo(where, "volume %s becomes %s: its data does not carry over. Copy it before the first deploy if it matters" % (
+                    m["volume_name"], docker_name), "data")
+                rw = True
+            elif m["type"] == "bind":
+                self.todo(where, "bind mount %s -> %s: an image role mounts named volumes only" % (m.get("host_path"), m["mount_path"]), "blocker")
+            elif m["type"] == "file":
+                self.todo(where, "file mount %s (%s bytes, copy in the export's %s): bake it into the image or pass it as env" % (
+                    m["mount_path"], m.get("content_bytes"), m.get("secrets_copy") or "secrets folder"), "blocker")
+        return out, rw
+
+    def app_hostnames(self, a, name, where):
+        hosts = []
+        for d in a.get("domains") or []:
+            if d.get("host") and d.get("enabled", True) is not False:
+                hosts.append(d["host"])
+                if d.get("path") not in (None, "", "/") or d.get("internal_path") not in (None, "", "/") or d.get("strip_path"):
+                    self.todo(where, "domain %s routes a path (%s); Berthy routes whole hostnames" % (d["host"], d.get("path")))
+                if d.get("middlewares") or d.get("forward_auth"):
+                    self.todo(where, "domain %s uses Traefik middlewares or forward auth; Berthy has no equivalent" % d["host"])
+        for cf in self.inv.get("cloudflared") or []:
+            for r in cf.get("routes") or []:
+                t = r.get("target") or {}
+                if r.get("hostname") and t.get("owner") == a["app_name"] and r["hostname"] not in hosts:
+                    hosts.append(r["hostname"])
+                    if r.get("path"):
+                        self.todo(where, "tunnel route %s has path %s; Berthy routes whole hostnames" % (r["hostname"], r["path"]))
+        if a.get("redirects"):
+            self.todo(where, "%d Traefik redirect(s); Berthy has none: use a Cloudflare redirect rule" % len(a["redirects"]))
+        if a.get("basic_auth_users"):
+            self.todo(where, "basic auth users %s; Berthy has none: use Cloudflare Access or the app" % ", ".join(a["basic_auth_users"]))
+        self.hostnames[name] = hosts
+        return hosts
+
+    def other_settings(self, a, where):
+        s = a.get("dokploy_settings") or {}
+        for k in ("placement_swarm", "network_swarm", "endpoint_spec_swarm", "log_driver_swarm"):
+            if s.get(k):
+                self.todo(where, "Dokploy setting %s is not carried over" % k)
+        if s.get("network_ids"):
+            self.todo(where, "the service joins extra Docker networks %s" % s["network_ids"])
+        if a.get("preview_deployments"):
+            self.note(where, "preview deployments are not carried over")
+        for p in a.get("ports") or []:
+            self.note(where, "Dokploy published %s:%s (%s); the draft drops it, Berthy publishes no ports" % (p.get("published"), p.get("target"), p.get("mode")))
+
+    def depends_on(self, name, item):
+        deps = []
+        names = {}
+        for c in self.inv["compose"]:
+            for s in c.get("services") or []:
+                for ctr in s.get("containers") or []:
+                    names[ctr["name"]] = self.app_of[c["app_name"]]
+                    for net in (ctr.get("networks") or {}).values():
+                        for al in net.get("aliases") or []:
+                            names[al] = self.app_of[c["app_name"]]
+        for d in self.inv["databases"]:
+            names[d["app_name"]] = self.app_of[d["app_name"]]
+        for e in item.get("env") or []:
+            for h in e.get("host_refs") or []:
+                dep = names.get(h)
+                if dep and dep != name and dep not in deps:
+                    deps.append(dep)
+        return deps
+
+    # -- Compose apps ----------------------------------------------------------
+
+    def load_compose(self, c):
+        exported = (c.get("files") or {}).get("exported") or []
+        if self.use_yaml and len(exported) == 1:
+            with open(os.path.join(self.dir, exported[0]["file"]), encoding="utf-8") as f:
+                doc = yaml.safe_load(f)
+            if isinstance(doc, dict):
+                return doc, "the deployed file"
+        cj = (c.get("files") or {}).get("config_json")
+        if cj:
+            return read_json(os.path.join(self.dir, cj)), "docker compose config"
+        raise Fatal("compose %s: no Compose file in the export" % c["app_name"])
+
+    def compose_app(self, c):
+        name = self.app_of[c["app_name"]]
+        where = "app %s" % name
+        if c.get("type") == "stack":
+            self.todo(where, "Dokploy deployed this as a Swarm stack (docker stack deploy). A Berthy Compose app runs docker compose; check deploy: keys and overlay networks, or turn the services into image apps", "blocker")
+        doc, origin = self.load_compose(c)
+        aliases = collections.defaultdict(list)
+        for s in c.get("services") or []:
+            for ctr in s.get("containers") or []:
+                for net in (ctr.get("networks") or {}).values():
+                    for al in net.get("aliases") or []:
+                        if al not in aliases[s["name"]] and not re.match(r"^[0-9a-f]{12}$", al):
+                            aliases[s["name"]].append(al)
+        text, info = self.transform_compose(doc, name, where, aliases, c)
+        fname = "%s.yml" % name
+        self.compose_files[fname] = text
+        app = collections.OrderedDict()
+        app["kind"] = "compose"
+        app["file"] = fname
+        app["project_name"] = N(c["project_name"], above=[
+            "Dokploy's Compose project name: the volumes are named after it, so their data carries over."])
+        if info["named_volumes"]:
+            app["stateful"] = True
+        deps = self.depends_on(name, c)
+        deps = [d for d in deps if self.kind_of.get(d) == "compose" and name not in self.dep_targets(d)]
+        if deps:
+            app["depends_on"] = deps
+        env = self.env_block(name, c.get("env") or [], where)
+        if env:
+            app["env"] = env
+        if c["source"].get("type") not in ("raw",):
+            self.note(where, "Dokploy fetched the Compose file from %s %s/%s (%s); the draft copies the deployed file" % (
+                c["source"].get("type"), c["source"].get("owner"), c["source"].get("repository"), c["source"].get("compose_path")))
+        if any(s.get("containers") for s in c.get("services") or []):
+            self.todo(where, "the first deploy replaces Dokploy's containers of project %s (networks, ports and labels change), so it plans a recreate: `berthy deploy %s -e %s --allow-recreate` with an admin token. `--adopt` refuses because the configuration differs. Between this deploy and the next app's, apps still on Dokploy lose this one's old names" % (
+                c["project_name"], name, self.env), "cutover")
+        if c.get("auto_deploy"):
+            self.todo(where, "Dokploy autodeploy is on for this Compose app. Turn it off before the cutover: a push would redeploy project %s under Berthy's feet" % c["project_name"], "cutover")
+        if c.get("domains"):
+            for d in c["domains"]:
+                self.todo(where, "domain %s on service %s: Berthy gives hostnames to image roles only" % (d.get("host"), d.get("service_name")), "blocker")
+        for cf in self.inv.get("cloudflared") or []:
+            for r in cf.get("routes") or []:
+                t = r.get("target") or {}
+                if r.get("hostname") and t.get("owner") == c["app_name"]:
+                    self.todo(where, "tunnel route %s reaches service %s via %s; Berthy gives hostnames to image roles only" % (
+                        r["hostname"], t.get("service"), t.get("via")), "blocker")
+        self.apps[name] = app
+        self.schedules_to_jobs(c, name, where, image=False)
+        self.volume_backups(c, name, where)
+        self.note(where, "Compose file built from %s" % origin)
+
+    def dep_targets(self, app):
+        a = self.apps.get(app) or {}
+        return list(unwrap(a.get("depends_on")) or [])
+
+    def transform_compose(self, doc, name, where, aliases, c):
+        doc = json.loads(json.dumps(doc))
+        doc.pop("name", None)
+        doc.pop("version", None)
+        info = {"named_volumes": False}
+        top_vols = doc.get("volumes") or {}
+        for k in list(top_vols):
+            v = top_vols[k] or {}
+            if (v.get("name") or "").startswith(c["project_name"] + "_"):
+                v.pop("name")  # Compose's default name; Berthy derives it from project_name
+            if not v.get("external"):
+                info["named_volumes"] = True
+            top_vols[k] = v
+        dokploy_nets = {n for n, v in (doc.get("networks") or {}).items() if n == "dokploy-network" or (v or {}).get("name") == "dokploy-network"}
+        for sname, s in (doc.get("services") or {}).items():
+            sw = "%s service %s" % (where, sname)
+            al = list(aliases.get(sname, []))
+            cn = s.pop("container_name", None)
+            if cn:
+                if cn not in al:
+                    al.insert(0, cn)
+                self.note(sw, "container_name %s dropped; it stays reachable as network alias %s" % (cn, cn))
+            if "ports" in s:
+                ports = s.pop("ports")
+                self.note(sw, "published ports %s dropped" % json.dumps(ports))
+                self.todo(sw, "the service published %s. Check that nothing outside Docker (a tunnel route, a firewall rule, a bookmark) still needs it; Berthy refuses a port on all interfaces, a 127.0.0.1 binding is allowed" % json.dumps(ports))
+            if "build" in s:
+                s.pop("build")
+                if not s.get("image"):
+                    s["image"] = "TODO"
+                self.todo(sw, "the service had build:. Berthy deploys images only: build and push it in CI, then set image", "blocker")
+            if s.get("env_file"):
+                self.todo(sw, "env_file reads a host file; move the values to the manifest's env (an admin token could also deploy it)", "blocker")
+            for v in s.get("volumes") or []:
+                src = v.get("source") if isinstance(v, dict) else str(v).split(":")[0]
+                typ = v.get("type") if isinstance(v, dict) else ("bind" if src.startswith((".", "/", "~")) else "volume")
+                if typ == "bind":
+                    self.todo(sw, "bind mount %s: Berthy refuses a path inside its Compose directory and needs an admin token for a host path" % src, "blocker")
+            for flag in ("privileged", "network_mode", "pid", "ipc", "cap_add", "devices", "security_opt"):
+                if s.get(flag):
+                    self.todo(sw, "%s needs an admin token to deploy" % flag)
+            labels = s.get("labels")
+            if isinstance(labels, list):
+                kept = [l for l in labels if not str(l).startswith(("traefik.", "dokploy."))]
+            elif isinstance(labels, dict):
+                kept = {k: v for k, v in labels.items() if not k.startswith(("traefik.", "dokploy."))}
+            else:
+                kept = labels
+            if labels is not None:
+                if kept:
+                    s["labels"] = kept
+                else:
+                    s.pop("labels")
+            nets = s.get("networks")
+            if isinstance(nets, list):
+                nets = collections.OrderedDict((n, None) for n in nets)
+            was_dokploy = nets is not None and any(n in dokploy_nets for n in nets)
+            if nets is not None:
+                for n in list(nets):
+                    if n in dokploy_nets:
+                        nets.pop(n)
+            if was_dokploy or nets is None:
+                nets = nets if nets is not None else collections.OrderedDict()
+                if not was_dokploy:
+                    nets["default"] = None
+                b = collections.OrderedDict()
+                if al:
+                    b["aliases"] = al
+                nets["berthy"] = b or None
+            s["networks"] = nets
+            if "logging" not in s:
+                s["logging"] = LOGGING
+        if doc.get("networks"):
+            for n in dokploy_nets:
+                doc["networks"].pop(n, None)
+        doc.setdefault("networks", collections.OrderedDict())
+        doc["networks"]["berthy"] = collections.OrderedDict([("external", True), ("name", "${BERTHY_NETWORK}")])
+        out = collections.OrderedDict()
+        for k in ("services", "volumes", "networks"):
+            if doc.get(k):
+                out[k] = doc.pop(k)
+        for k, v in doc.items():
+            out[k] = v
+        text = self.compose_yaml(out, name)
+        return text, info
+
+    def compose_yaml(self, doc, name):
+        # Compose reads null and {} the same; emit them the way people write them.
+        header = ["Compose file for Berthy app %s, drafted by dokploy-draft from the Dokploy export." % name,
+                  "Read MIGRATION.md before the first deploy."]
+        return dump(clean(doc), header)
+
+    # -- databases -------------------------------------------------------------
+
+    def database_app(self, d):
+        name = self.app_of[d["app_name"]]
+        where = "app %s" % name
+        kind = d["kind"]
+        mount = (d.get("mounts") or [{}])[0]
+        vol = mount.get("volume_name") or (d["app_name"] + "-data")
+        env = collections.OrderedDict()
+        plain = collections.OrderedDict()
+        secret = []
+        compose_env = collections.OrderedDict()
+        for e in d.get("env") or []:
+            if e.get("secret_name") and e.get("looks_secret"):
+                secret.append(e["secret_name"])
+                self.need(e["secret_name"], "%s env %s" % (where, e["name"]))
+                compose_env[e["name"]] = "${%s}" % e["secret_name"]
+            elif e.get("secret_name"):
+                v = self.value(e["secret_name"])
+                plain[e["name"]] = v if v is not None else "TODO"
+                compose_env[e["name"]] = "${%s}" % e["name"]
+        if plain:
+            env["plain"] = plain
+        if secret:
+            env["secret"] = sorted(set(secret))
+        svc = collections.OrderedDict()
+        svc["image"] = d.get("image") or kind
+        svc["restart"] = "unless-stopped"
+        if d.get("command"):
+            self.todo(where, "Dokploy ran the database with a custom command: %s" % d["command"])
+        if compose_env:
+            svc["environment"] = compose_env
+        svc["volumes"] = ["data:%s" % (mount.get("mount_path") or "/var/lib/postgresql/data")]
+        svc["networks"] = collections.OrderedDict([("berthy", collections.OrderedDict([("aliases", [name])]))])
+        svc["logging"] = LOGGING
+        doc = collections.OrderedDict([
+            ("services", collections.OrderedDict([(kind, svc)])),
+            ("volumes", collections.OrderedDict([("data", collections.OrderedDict([("external", True), ("name", vol)]))])),
+            ("networks", collections.OrderedDict([("berthy", collections.OrderedDict([("external", True), ("name", "${BERTHY_NETWORK}")]))])),
+        ])
+        fname = "%s.yml" % name
+        self.compose_files[fname] = dump(doc, [
+            "Compose file for Berthy app %s: Dokploy %s %s, drafted by dokploy-draft." % (name, kind, d["app_name"]),
+            "It mounts Dokploy's volume %s as an external volume, so the data stays where it is." % vol,
+            "STOP THE DOKPLOY SERVICE %s BEFORE THE FIRST DEPLOY: two servers on one data folder corrupt it." % d["app_name"]])
+        app = collections.OrderedDict([("kind", "compose"), ("file", fname), ("stateful", True)])
+        if env:
+            app["env"] = env
+        self.apps[name] = app
+        self.todo(where, "stop Dokploy's %s service %s before Berthy's first deploy of %s: both would open volume %s" % (kind, d["app_name"], name, vol), "cutover")
+        if d.get("external_port"):
+            self.todo(where, "Dokploy published the database on host port %s; Berthy does not. Check who connects from outside" % d["external_port"])
+        for b in d.get("database_backups") or []:
+            self.db_backup(b, d, name, kind, where)
+        for vb in d.get("volume_backups") or []:
+            self.todo(where, "volume backup %s of the database volume: use the command backup instead" % vb.get("name"))
+
+    def db_backup(self, b, d, name, kind, where):
+        dest = self.destination(b.get("destination_id"), where)
+        cmd = None
+        if kind == "postgres":
+            cmd = ["pg_dump", "--format=custom", "--no-acl", "--no-owner", "-U", d.get("database_user") or "postgres", b.get("database") or d.get("database_name")]
+        elif kind in ("mysql", "mariadb"):
+            tool = "mariadb-dump" if kind == "mariadb" else "mysqldump"
+            cmd = ["sh", "-c", '%s --single-transaction -u root -p"$MYSQL_ROOT_PASSWORD" %s' % (tool, b.get("database") or d.get("database_name"))]
+            self.todo(where, "check the %s dump command and the password variable" % kind)
+        elif kind == "mongo":
+            cmd = ["sh", "-c", 'mongodump --archive --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin']
+            self.todo(where, "check the mongodump command")
+        else:
+            self.todo(where, "database backup of a %s: write the dump command" % kind)
+            return
+        bk = collections.OrderedDict()
+        bk["app"] = name
+        bk["service"] = kind
+        bk["command"] = cmd
+        if b.get("schedule"):
+            bk["schedule"] = N(b["schedule"], comment=self.tz_comment(backup=True))
+        bk["destination"] = dest
+        keep = b.get("keep_latest")
+        bk["retention"] = collections.OrderedDict([("keep", int(keep) if keep else "all")])
+        self.backups[ident("%s-dump" % name, "db-dump")] = N(bk, above=["Replaces Dokploy's %s backup of %s (prefix %s)." % (kind, b.get("database"), b.get("prefix"))])
+        self.note(where, "a Berthy command backup stores the dump under <project>/<env>/%s/command; Dokploy's old dumps stay where they are" % name)
+
+    # -- schedules, backups, destinations --------------------------------------
+
+    def tz_comment(self, backup=False):
+        d = self.inv.get("dokploy") or {}
+        if backup:
+            return "Dokploy ran it in %s" % (d.get("tz") or "UTC")
+        return None
+
+    def schedules_to_jobs(self, item, name, where, image):
+        for s in item.get("schedules") or []:
+            jw = "%s schedule %r" % (where, s.get("name"))
+            if s.get("enabled") is False:
+                self.note(jw, "disabled in Dokploy; not drafted")
+                continue
+            cmd = s.get("command") or ""
+            markers = re.findall(r"<<secret:([A-Za-z0-9_]+)>>", cmd)
+            env_names = self.secret_env_names(item)
+            for m in markers:
+                var = env_names.get(m)
+                if var is None:
+                    var = m
+                    self.todo(jw, "the command used the value of secret %s, which the app's env does not hold; add it to env.secret" % m)
+                cmd = cmd.replace("<<secret:%s>>" % m, "$" + var)
+            if markers:
+                self.note(jw, "literal secret replaced by $%s, read from the job container's env" % ", $".join(markers))
+            if image:
+                alias = "%s-%s" % (name, self.role_of[name])
+                new = cmd
+                for local in LOCAL_HOSTS:
+                    new = re.sub(r"(?<![A-Za-z0-9.-])" + re.escape(local) + r"(?![A-Za-z0-9-])", alias, new)
+                if new != cmd:
+                    self.note(jw, "localhost became %s: an image app's job runs in a new container, not inside the running one" % alias)
+                cmd = new
+            cmd = self.rewrite_hosts(cmd)
+            shell = s.get("shell") or "sh"
+            job = collections.OrderedDict()
+            job["app"] = name
+            if image:
+                job["role"] = self.role_of[name]
+            elif s.get("service_name"):
+                job["service"] = s["service_name"]
+            else:
+                svcs = [x["name"] for x in item.get("services") or []]
+                job["service"] = svcs[0] if len(svcs) == 1 else "TODO"
+                if len(svcs) != 1:
+                    self.todo(jw, "pick the Compose service the job runs in")
+            tz = s.get("timezone")
+            job["schedule"] = N(s["cron"], comment="Dokploy ran it in %s" % (tz or "UTC"))
+            if tz and tz != "UTC":
+                self.todo(jw, "Dokploy ran this schedule in %s; Berthy reads every schedule in the manifest's timezone" % tz)
+            job["command"] = [shell, "-c", cmd]
+            above = ["Was Dokploy schedule %r." % s.get("name")]
+            if re.search(r"\bfind\b.*(-delete|-exec\s+rm)|\brm\s+-", cmd):
+                above.append("It deletes files. If the app already limits its own files (a log retention")
+                above.append("setting, for example), drop this job and set that instead.")
+                self.todo(jw, "cleanup job: keep it, or drop it if an app setting does the same")
+            jname = ident(s.get("name"), "job")
+            while jname in self.jobs:
+                jname += "-2"
+            self.jobs[jname] = N(job, above=above)
+
+    def secret_env_names(self, item):
+        out = {}
+        for e in item.get("env") or []:
+            if e.get("secret_name"):
+                out.setdefault(e["secret_name"], e["name"])
+        return out
+
+    def destination(self, dest_id, where):
+        for d in self.inv.get("destinations") or []:
+            if d["id"] == dest_id:
+                name = ident(d["name"], "backups")
+                if name not in self.destinations:
+                    x = collections.OrderedDict()
+                    x["type"] = "s3"
+                    if d.get("endpoint") and "amazonaws.com" not in d["endpoint"]:
+                        x["endpoint"] = d["endpoint"].rstrip("/")
+                    if d.get("endpoint") and ".r2.cloudflarestorage.com" in d["endpoint"]:
+                        # Dokploy stores the bucket's location hint (for example "OC") as the region.
+                        # R2's S3 API takes "auto", and Berthy refuses the hint as a region.
+                        x["region"] = "auto"
+                    elif d.get("region"):
+                        x["region"] = d["region"]
+                    x["bucket"] = d.get("bucket") or "TODO"
+                    x["access_key_secret"] = d["access_key_secret"]
+                    x["secret_key_secret"] = d["secret_key_secret"]
+                    self.need(d["access_key_secret"], "destination %s" % name)
+                    self.need(d["secret_key_secret"], "destination %s" % name)
+                    if d.get("additional_flags"):
+                        self.todo("destination %s" % name, "Dokploy passed rclone flags %s; Berthy has none" % d["additional_flags"])
+                    if d.get("encryption_enabled"):
+                        self.todo("destination %s" % name, "Dokploy encrypted backups to this destination; consider backups.<name>.encrypt")
+                    self.destinations[name] = x
+                return name
+        self.todo(where, "backup destination %s is not in the export" % dest_id, "blocker")
+        return "TODO"
+
+    def volume_backups(self, item, name, where):
+        for vb in item.get("volume_backups") or []:
+            bw = "%s volume backup %r" % (where, vb.get("name"))
+            if vb.get("enabled") is False:
+                self.note(bw, "disabled in Dokploy; not drafted")
+                continue
+            if self.kind_of[name] == "image":
+                vol = self.volume_map.get((item["app_name"], vb["volume_name"]))
+            else:
+                vol = None
+                for v in item.get("volumes") or []:
+                    if v["docker_name"] == vb["volume_name"] or v.get("key") == vb["volume_name"]:
+                        vol = v.get("key")
+            if not vol:
+                self.todo(bw, "volume %s is not mounted by the app; pick the volume" % vb["volume_name"], "blocker")
+                vol = "TODO"
+            bk = collections.OrderedDict()
+            bk["app"] = name
+            bk["volume"] = vol
+            bk["schedule"] = N(vb["cron"], comment=self.tz_comment(backup=True))
+            bk["destination"] = self.destination(vb.get("destination_id"), bw)
+            keep = vb.get("keep_latest")
+            bk["retention"] = collections.OrderedDict([("keep", int(keep) if keep else "all")])
+            above = ["Replaces Dokploy's volume backup %r of %s. Objects go under" % (vb.get("name"), vb["volume_name"]),
+                     "%s/%s/%s/%s/ in the bucket; Dokploy's old archives stay where they are." % (self.project, self.env, name, vol)]
+            if vb.get("turn_off"):
+                above.append("Dokploy stopped the service during the backup; Berthy archives the volume while it runs.")
+                self.todo(bw, "Dokploy stopped the service for this backup; check that a live archive is consistent")
+            bname = ident("%s-%s" % (name, vol), "backup")
+            self.backups[bname] = N(bk, above=above)
+
+    # -- ingress ---------------------------------------------------------------
+
+    def ingress(self):
+        if not any(self.hostnames.values()):
+            return None
+        cf = [c for c in self.inv.get("cloudflared") or [] if c.get("account_id")]
+        x = collections.OrderedDict()
+        if cf:
+            x["account_id"] = cf[0]["account_id"]
+        else:
+            x["account_id"] = N("0" * 32, comment=self.todo("ingress", "set the Cloudflare account id", "blocker"))
+        x["api_token_secret"] = N("CLOUDFLARE_API_TOKEN", comment="a Cloudflare API token with Tunnel and DNS edit rights; set it yourself")
+        image = cf[0].get("image") if cf else None
+        x["image"] = N(image or "cloudflare/cloudflared:latest", comment="pin a current release")
+        self.todo("ingress", "pin ingress.cloudflare.image to a current cloudflared release")
+        x["tunnel"] = N("%s-%s" % (self.project, self.env), above=[
+            "A new tunnel. The hostnames below are routed by Dokploy's tunnel %s today;" % (
+                (cf[0].get("tunnel_name") or cf[0].get("tunnel_id")) if cf else "(unknown)"),
+            "the first deploy needs --replace-existing (admin token) to take them over."])
+        self.todo("ingress", "the first deploy of an app with hostnames needs --replace-existing and an admin token; the old tunnel stops serving those hostnames at that moment", "cutover")
+        if cf and cf[0].get("tunnel_name") == "%s-%s" % (self.project, self.env):
+            self.todo("ingress", "tunnel %s already exists, so Berthy adopts it and its connector joins the old one %s. The old connector cannot resolve Berthy's service names, so requests it takes fail: stop it as soon as `berthy ingress status` shows Berthy's connector healthy" % (
+                cf[0]["tunnel_name"], cf[0].get("name")), "cutover")
+        for c in cf:
+            if c.get("network_mode") == "host":
+                self.note("ingress", "the current connector %s runs with the host network and reaches services by host port" % c.get("name"))
+        return collections.OrderedDict([("cloudflare", x)])
+
+    # -- build -------------------------------------------------------------------
+
+    def build(self):
+        connectors = {cf.get("compose_project") for cf in self.inv.get("cloudflared") or [] if cf.get("dokploy_compose_of_this_project")}
+        skipped = []
+        for c in list(self.inv["compose"]):
+            images = [ctr.get("image") or "" for s in c.get("services") or [] for ctr in s.get("containers") or []]
+            if c["app_name"] in connectors and images and all("cloudflared" in i for i in images):
+                skipped.append(c)
+                self.inv["compose"].remove(c)
+        self.plan_names()
+        for c in skipped:
+            self.note("compose %s" % c["app_name"], "a cloudflared connector; Berthy's managed ingress replaces it, so it is not drafted")
+            self.todo("compose %s" % c["app_name"], "stop Dokploy's connector %s once `berthy ingress status` shows Berthy's connector healthy" % c["app_name"], "cutover")
+        for c in self.inv["compose"]:
+            self.compose_app(c)
+        for d in self.inv["databases"]:
+            self.database_app(d)
+        for a in self.inv["applications"]:
+            self.image_app(a)
+        self.global_checks()
+        m = collections.OrderedDict()
+        m["project"] = self.project
+        tz = self.guess_timezone()
+        if tz:
+            m["timezone"] = N(tz[0], above=tz[1])
+        if self.registries:
+            m["registries"] = self.registries
+        ing = self.ingress()
+        if ing:
+            m["ingress"] = ing
+        order = [n for n in self.apps if self.kind_of[n] == "compose"] + [n for n in self.apps if self.kind_of[n] == "image"]
+        m["apps"] = collections.OrderedDict((n, self.apps[n]) for n in order)
+        if self.destinations:
+            m["destinations"] = self.destinations
+        if self.backups:
+            m["backups"] = self.backups
+        if self.jobs:
+            m["jobs"] = self.jobs
+        return m
+
+    def guess_timezone(self):
+        zones = set()
+        for a in self.inv["applications"] + self.inv["compose"]:
+            for s in a.get("schedules") or []:
+                zones.add(s.get("timezone") or "UTC")
+            if a.get("volume_backups") or a.get("database_backups"):
+                zones.add((self.inv.get("dokploy") or {}).get("tz") or "UTC")
+        for d in self.inv["databases"]:
+            if d.get("database_backups"):
+                zones.add((self.inv.get("dokploy") or {}).get("tz") or "UTC")
+        if not zones:
+            return None
+        if len(zones) > 1:
+            self.todo("timezone", "Dokploy ran schedules in several zones (%s); the draft keeps UTC, convert the others" % ", ".join(sorted(zones)))
+            return "UTC", ["Dokploy ran schedules in %s." % ", ".join(sorted(zones))]
+        z = zones.pop()
+        app_tz = sorted({self.value(e.get("secret_name")) for a in self.inv["applications"] for e in a.get("env") or []
+                         if e["name"] == "TZ" and self.value(e.get("secret_name"))})
+        above = ["Dokploy ran every schedule below in %s, so the cron times are unchanged." % z]
+        if app_tz and app_tz != [z]:
+            above.append("The apps set TZ=%s. To read the schedules in that zone instead, change" % ", ".join(app_tz))
+            above.append("this line and convert each cron time.")
+            self.todo("timezone", "schedules keep Dokploy's %s; the apps run in %s. Keep UTC or convert the cron times" % (z, ", ".join(app_tz)))
+        return z, above
+
+    def global_checks(self):
+        d = self.inv.get("dokploy") or {}
+        if d.get("docker_cleanup_enabled"):
+            self.todo("host", "Dokploy's daily Docker cleanup is on (23:50): it prunes unused images, which removes Berthy's rollback images. Turn it off in Dokploy while both run on this host", "cutover")
+        for a in self.inv["applications"]:
+            if a.get("schedules") or a.get("volume_backups"):
+                self.todo("app %s" % self.app_of[a["app_name"]], "turn off Dokploy's schedules and volume backups of %s at the cutover, or both run" % a["app_name"], "cutover")
+            if a.get("auto_deploy") and a["source"].get("type") != "docker":
+                self.todo("app %s" % self.app_of[a["app_name"]], "turn off Dokploy autodeploy of %s" % a["app_name"], "cutover")
+        for c in self.inv["compose"]:
+            self.todo("app %s" % self.app_of[c["app_name"]], "never Stop or Delete %s in Dokploy after the cutover: Dokploy runs docker compose -p %s stop/down, which hits Berthy's containers; Delete with volumes removes the data" % (c["app_name"], c["project_name"]), "cutover")
+            if c.get("schedules") or c.get("volume_backups"):
+                self.todo("app %s" % self.app_of[c["app_name"]], "turn off Dokploy's schedules and volume backups of %s at the cutover" % c["app_name"], "cutover")
+        for w in self.inv.get("warnings") or []:
+            self.todo("export", "export warning: %s" % w)
+        for g in self.inv.get("gaps") or []:
+            self.todo("export", "export gap: %s" % g)
+
+    # -- secrets file and migration notes ------------------------------------------
+
+    def secrets_text(self):
+        if self.values is None:
+            return None, []
+        lines = ["# Secrets the draft manifest reads, from the Dokploy export.",
+                 "# Check it, then: berthy secret import -e %s --dry-run < berthy-secrets.env" % self.env,
+                 "# Registry passwords and CLOUDFLARE_API_TOKEN are not here.", ""]
+        missing = []
+        for name, origin in self.needed_secrets.items():
+            v = self.extra_secret_values.get(name, self.values.get(name))
+            if v is None or v == "" or "\n" in v or "\r" in v:
+                missing.append(name)
+                continue
+            lines.append("# " + origin)
+            lines.append("%s=%s" % (name, v))
+        return "\n".join(lines) + "\n", missing
+
+    def migration_md(self, missing, wrote_secrets):
+        inv = self.inv
+        out = ["# Migration of Dokploy project %s (%s) to Berthy" % (inv["project"]["name"], inv["environment"]["name"]), "",
+               "Drafted by dokploy-draft %s from an export of Dokploy %s taken at %s." % (
+                   TOOL_VERSION, (inv.get("dokploy") or {}).get("version"), inv.get("exported_at")),
+               "Berthy project `%s`, environment `%s`." % (self.project, self.env), ""]
+        out += ["## What became what", "", "| Dokploy | Berthy |", "|---|---|"]
+        for a in inv["applications"]:
+            n = self.app_of[a["app_name"]]
+            out.append("| application `%s` | image app `%s`, role `%s`, alias `%s-%s` |" % (a["app_name"], n, self.role_of[n], n, self.role_of[n]))
+        for c in inv["compose"]:
+            out.append("| compose `%s` | Compose app `%s`, file `.berthy/%s.yml`, project name kept |" % (c["app_name"], self.app_of[c["app_name"]], self.app_of[c["app_name"]]))
+        for d in inv["databases"]:
+            out.append("| %s `%s` | Compose app `%s` on the same volume |" % (d["kind"], d["app_name"], self.app_of[d["app_name"]]))
+        for (old_app, old), new in self.volume_map.items():
+            out.append("| volume `%s` | volume `%s` (Docker name `%s-%s_%s`), **empty at first** |" % (old, new, self.project, self.env, new))
+        for n, j in self.jobs.items():
+            out.append("| schedule | job `%s` |" % n)
+        for n in self.backups:
+            out.append("| backup | backup `%s` |" % n)
+        out.append("")
+        order = {"blocker": 0, "cutover": 1, "data": 2, "todo": 3}
+        out += ["## TODO", "", "Blockers first. `config validate` may pass with a TODO left in, so read them all.", ""]
+        for sev, where, text in sorted(self.todos, key=lambda t: order.get(t[0], 9)):
+            out.append("- [ ] **%s** (%s): %s" % (sev, where, text))
+        out.append("")
+        out += ["## Decisions the draft made", ""]
+        for where, text in self.notes:
+            out.append("- %s: %s" % (where, text))
+        out.append("")
+        out += ["## Secrets", ""]
+        if wrote_secrets:
+            out.append("`berthy-secrets.env` (mode 0600) holds the %d secrets the manifest reads. Check it, then import it:" % (len(self.needed_secrets) - len(missing)))
+            out += ["", "    berthy secret import -e %s --dry-run < berthy-secrets.env" % self.env,
+                    "    berthy secret import -e %s < berthy-secrets.env" % self.env, "",
+                    "From PowerShell, use PowerShell 7 (`Get-Content -Raw berthy-secrets.env | berthy secret import -e %s`)," % self.env,
+                    "which pipes UTF-8; Berthy accepts the CRLF it adds. Delete the file afterwards."]
+        else:
+            out.append("The export ran without `--include-secrets`, so the draft has no values. Set each secret with `berthy secret set`.")
+        if missing:
+            out += ["", "Not in the file (no value, empty, or with line breaks; set them by hand): %s." % ", ".join("`%s`" % m for m in missing)]
+        for host, r in self.registries.items():
+            out += ["", "Registry password `%s` for %s: `berthy secret set %s --registry %s -e %s`, value in the export's `secrets/registry/%s`." % (
+                r["password_secret"], host, r["password_secret"], host, self.env, r["password_secret"])]
+        if any(self.hostnames.values()):
+            out += ["", "`CLOUDFLARE_API_TOKEN`: a Cloudflare API token for managed ingress. The export does not have one."]
+        out.append("")
+        return "\n".join(out)
+
+
+def clean(doc):
+    """Compose reads a null volume, network or service network entry as {}; write {} so the file reads naturally."""
+    for key in ("volumes", "networks"):
+        for k, v in list((doc.get(key) or {}).items()):
+            if v is None:
+                doc[key][k] = {}
+    for s in (doc.get("services") or {}).values():
+        nets = s.get("networks")
+        if isinstance(nets, dict):
+            for k, v in list(nets.items()):
+                if v is None:
+                    nets[k] = {}
+    return doc
+
+
+def split_image(ref):
+    ref = ref or ""
+    digest = None
+    if "@" in ref:
+        ref, digest = ref.split("@", 1)
+    host = None
+    first, _, rest = ref.partition("/")
+    if rest and ("." in first or ":" in first or first == "localhost"):
+        host, ref = first, rest
+    tag = None
+    if ":" in ref.rsplit("/", 1)[-1]:
+        ref, tag = ref.rsplit(":", 1)
+    return host, ref, tag, digest
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(prog="dokploy-draft", description="Draft a Berthy manifest from a dokploy-export folder.")
+    p.add_argument("export_dir")
+    p.add_argument("--out", required=True, help="folder to write; must not exist or be empty")
+    p.add_argument("--project", help="Berthy project name (default: the Dokploy project name, lowercase, letters and digits)")
+    p.add_argument("--env", help="Berthy environment name (default: prod for Dokploy's production, else its name)")
+    p.add_argument("--no-yaml", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--version", action="version", version="dokploy-draft " + TOOL_VERSION)
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv if argv is not None else sys.argv[1:])
+    try:
+        inv = read_json(os.path.join(args.export_dir, "inventory.json"))
+        if not str(inv.get("format", "")).startswith("dokploy-export/1"):
+            raise Fatal("%s is not a dokploy-export/1 inventory" % args.export_dir)
+        project = args.project or re.sub(r"[^a-z0-9]", "", inv["project"]["name"].lower())[:63]
+        if not IDENT.match(project or ""):
+            raise Fatal("project name %r is not valid for Berthy; pass --project" % project)
+        envn = args.env or ("prod" if inv["environment"]["name"] == "production" else ident(inv["environment"]["name"], "prod"))
+        if os.path.exists(args.out) and os.listdir(args.out):
+            raise Fatal("%s is not empty" % args.out)
+        secrets = read_secrets(os.path.join(args.export_dir, "secrets", "secrets.env"))
+        d = Draft(args.export_dir, inv, secrets, project, envn, use_yaml=not args.no_yaml)
+        manifest = d.build()
+        header = ["Berthy manifest drafted by dokploy-draft %s from Dokploy project %r (%s)." % (TOOL_VERSION, inv["project"]["name"], inv["environment"]["name"]),
+                  "Read MIGRATION.md next to .berthy/ before the first deploy."]
+        write_file(os.path.join(args.out, ".berthy", "berthy.yml"), dump(manifest, header))
+        for fname, text in d.compose_files.items():
+            write_file(os.path.join(args.out, ".berthy", fname), text)
+        text, missing = d.secrets_text()
+        if text is not None:
+            write_private(os.path.join(args.out, "berthy-secrets.env"), text)
+        write_file(os.path.join(args.out, "MIGRATION.md"), d.migration_md(missing, text is not None))
+        blockers = sum(1 for t in d.todos if t[0] == "blocker")
+        print("wrote %s: %d app(s), %d job(s), %d backup(s); %d TODO(s), %d blocker(s). Read MIGRATION.md." % (
+            os.path.join(args.out, ".berthy"), len(d.apps), len(d.jobs), len(d.backups), len(d.todos), blockers))
+        return 0
+    except Fatal as e:
+        print("dokploy-draft: %s" % e, file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

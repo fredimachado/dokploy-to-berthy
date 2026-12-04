@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+
+# Exports and drafts hold project details, and sometimes secrets. Keep them out of git.
+/out/
+/export-*/
+/dokploy-export-*/
+/*-export/
+/*-draft/
+/migrations/
+berthy-secrets.env
+secrets/
