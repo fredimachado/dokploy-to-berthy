@@ -1,9 +1,10 @@
 """Tests for dokploy-draft: export each fixture, draft it, check the result.
 
 Run from the repository root:  python -m unittest discover -s tests -v
-`berthy config validate` runs when a berthy CLI is on PATH.
+`kedgr config validate` runs when a kedgr CLI is on PATH.
 """
 
+import json
 import os
 import shutil
 import stat
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from test_export import FIXTURES, fixture_secrets, run_export
+from test_export import FIXTURES, fixture_secrets, read_secrets_env, run_export
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRAFT = os.path.join(os.path.dirname(HERE), "dokploy-draft")
@@ -30,8 +31,8 @@ def run_draft(export_dir, out, *extra):
 
 def validate(manifest_dir, tmp):
     env = dict(os.environ)
-    env["BERTHY_CONFIG"] = os.path.join(tmp, "berthy-config.json")
-    return subprocess.run(["berthy", "config", "validate", "-e", "prod", "--manifest-dir", manifest_dir],
+    env["KEDGR_CONFIG"] = os.path.join(tmp, "kedgr-config.json")
+    return subprocess.run(["kedgr", "config", "validate", "-e", "prod", "--manifest-dir", manifest_dir],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, env=env)
 
 
@@ -57,10 +58,10 @@ class DraftCase(unittest.TestCase):
         if res.returncode != 0:
             raise AssertionError(res.stderr)
         cls.fake = fixture_secrets(cls.fixture)
-        with open(os.path.join(cls.out, ".berthy", "berthy.yml"), encoding="utf-8") as f:
+        with open(os.path.join(cls.out, ".kedgr", "kedgr.yml"), encoding="utf-8") as f:
             cls.text = f.read()
         cls.manifest = yaml.safe_load(cls.text) if yaml else None
-        with open(os.path.join(cls.out, "berthy-secrets.env"), encoding="utf-8") as f:
+        with open(os.path.join(cls.out, "kedgr-secrets.env"), encoding="utf-8") as f:
             cls.secrets = dict(l.split("=", 1) for l in f.read().splitlines() if l and not l.startswith("#"))
 
     @classmethod
@@ -71,7 +72,7 @@ class DraftCase(unittest.TestCase):
         for out in (self.out, self.out_noyaml):
             for dirpath, _, files in os.walk(out):
                 for f in files:
-                    if f == "berthy-secrets.env":
+                    if f == "kedgr-secrets.env":
                         continue
                     with open(os.path.join(dirpath, f), encoding="utf-8") as fh:
                         text = fh.read()
@@ -82,7 +83,7 @@ class DraftCase(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "POSIX modes only")
     def test_secrets_file_is_private(self):
-        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.out, "berthy-secrets.env")).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.join(self.out, "kedgr-secrets.env")).st_mode), 0o600)
 
     def test_secrets_file_has_every_secret_the_manifest_reads(self):
         if self.manifest is None:
@@ -97,10 +98,10 @@ class DraftCase(unittest.TestCase):
             wanted.update([d["access_key_secret"], d["secret_key_secret"]])
         self.assertEqual(wanted, set(self.secrets))
 
-    @unittest.skipIf(shutil.which("berthy") is None, "no berthy CLI on PATH")
-    def test_berthy_validates_both_drafts(self):
+    @unittest.skipIf(shutil.which("kedgr") is None, "no kedgr CLI on PATH")
+    def test_kedgr_validates_both_drafts(self):
         for out in (self.out, self.out_noyaml):
-            res = validate(os.path.join(out, ".berthy"), self.tmp.name)
+            res = validate(os.path.join(out, ".kedgr"), self.tmp.name)
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("manifest valid", res.stdout + res.stderr)
 
@@ -150,13 +151,13 @@ class BookingDraft(DraftCase):
         if yaml is None:
             self.skipTest("PyYAML is not installed")
         for out in (self.out, self.out_noyaml):
-            with open(os.path.join(out, ".berthy", "waha.yml"), encoding="utf-8") as f:
+            with open(os.path.join(out, ".kedgr", "waha.yml"), encoding="utf-8") as f:
                 c = yaml.safe_load(f)
             s = c["services"]["waha"]
             for gone in ("container_name", "ports", "labels"):
                 self.assertNotIn(gone, s)
-            self.assertEqual(s["networks"], {"berthy": {"aliases": ["waha"]}})
-            self.assertEqual(c["networks"], {"berthy": {"external": True, "name": "${BERTHY_NETWORK}"}})
+            self.assertEqual(s["networks"], {"kedgr": {"aliases": ["waha"]}})
+            self.assertEqual(c["networks"], {"kedgr": {"external": True, "name": "${KEDGR_NETWORK}"}})
             self.assertEqual(s["logging"]["driver"], "json-file")
             self.assertEqual(set(c["volumes"]), {"sessions", "media"})
 
@@ -174,12 +175,14 @@ class ShopDraft(DraftCase):
     def test_database_becomes_a_compose_app_on_the_old_volume(self):
         if yaml is None:
             self.skipTest("PyYAML is not installed")
-        with open(os.path.join(self.out, ".berthy", "db.yml"), encoding="utf-8") as f:
+        with open(os.path.join(self.out, ".kedgr", "db.yml"), encoding="utf-8") as f:
             c = yaml.safe_load(f)
         self.assertEqual(c["volumes"]["data"], {"external": True, "name": "shop-db-x9y8z7-data"})
         self.assertEqual(self.manifest["apps"]["web"]["env"]["template"]["DATABASE_URL"],
                          "postgresql://shop:${DB_DATABASE_PASSWORD}@db:5432/shop")
         self.assertEqual(self.manifest["backups"]["db-dump"]["retention"], {"keep": 7})
+        self.assertEqual(c["services"]["postgres"]["networks"], {"kedgr": {"aliases": ["db"]}})
+        self.assertEqual(c["networks"], {"kedgr": {"external": True, "name": "${KEDGR_NETWORK}"}})
 
     def test_connector_app_is_not_drafted(self):
         if self.manifest is None:
@@ -189,6 +192,32 @@ class ShopDraft(DraftCase):
 
     def test_blockers(self):
         self.assertIn("3 blocker(s)", self.res.stdout)
+
+
+class ReservedPrefix(unittest.TestCase):
+    def test_kedgr_prefix_is_rewritten_and_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shop = os.path.join(tmp, "shop")
+            shutil.copytree(os.path.join(FIXTURES, "shop"), shop)
+            app = os.path.join(shop, "api", "application.one__applicationId=app-shop-web.json")
+            with open(app, encoding="utf-8") as f:
+                data = json.load(f)
+            data["env"] = data["env"] + "\nKEDGR_MODE=fast"
+            with open(app, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            exp = os.path.join(tmp, "export")
+            res = run_export(shop, "Shop", exp, "--include-secrets")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            secrets = read_secrets_env(os.path.join(exp, "secrets", "secrets.env"))
+            self.assertIn("DOKPLOY_KEDGR_MODE", secrets)
+            for name in secrets:
+                self.assertFalse(name.startswith("KEDGR_"), name)
+            out = os.path.join(tmp, "draft")
+            res = run_draft(exp, out)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            with open(os.path.join(out, "MIGRATION.md"), encoding="utf-8") as f:
+                md = f.read()
+            self.assertIn("env KEDGR_MODE is reserved in Kedgr", md)
 
 
 if __name__ == "__main__":

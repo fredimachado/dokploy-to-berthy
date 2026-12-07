@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dokploy-draft: turn a dokploy-export folder into a draft Berthy manifest.
+"""dokploy-draft: turn a dokploy-export folder into a draft Kedgr manifest.
 
 Usage:
   dokploy-draft EXPORT_DIR --out DIR [--project NAME] [--env NAME]
@@ -7,14 +7,14 @@ Usage:
 Reads EXPORT_DIR/inventory.json, the Compose files under EXPORT_DIR/compose/
 and, when present, EXPORT_DIR/secrets/secrets.env. Writes:
 
-  DIR/.berthy/berthy.yml      the manifest
-  DIR/.berthy/<app>.yml       one Compose file per Compose app or database
+  DIR/.kedgr/kedgr.yml      the manifest
+  DIR/.kedgr/<app>.yml       one Compose file per Compose app or database
   DIR/MIGRATION.md            every decision the draft made, and the TODOs
-  DIR/berthy-secrets.env      (0600) the secrets the manifest reads, for
-                              `berthy secret import`; only with secrets.env
+  DIR/kedgr-secrets.env      (0600) the secrets the manifest reads, for
+                              `kedgr secret import`; only with secrets.env
 
 The draft is a starting point. Read MIGRATION.md, resolve each TODO, then run
-`berthy config validate -e ENV --manifest-dir DIR/.berthy`.
+`kedgr config validate -e ENV --manifest-dir DIR/.kedgr`.
 
 Python 3.8+, standard library. PyYAML is used to read the Compose files when
 it is installed; without it the draft uses the export's `docker compose
@@ -224,10 +224,10 @@ class Draft:
         self.hostnames = collections.OrderedDict()  # app -> [hostnames]
         self.rename = collections.OrderedDict()  # old network name -> new alias
         self.volume_map = {}  # (dokploy app name, old volume) -> new volume name
-        self.app_of = {}  # dokploy app name -> berthy app name
-        self.kind_of = {}  # berthy app -> image|compose
-        self.role_of = {}  # berthy app -> role name (image apps)
-        self.port_of = {}  # berthy app -> port
+        self.app_of = {}  # dokploy app name -> kedgr app name
+        self.kind_of = {}  # kedgr app -> image|compose
+        self.role_of = {}  # kedgr app -> role name (image apps)
+        self.port_of = {}  # kedgr app -> port
 
     def todo(self, where, text, severity="todo"):
         self.todos.append((severity, where, text))
@@ -288,7 +288,7 @@ class Draft:
         return None
 
     def rewrite_hosts(self, text):
-        """Replace Dokploy service names with Berthy network aliases."""
+        """Replace Dokploy service names with Kedgr network aliases."""
         if not text:
             return text
         out = text
@@ -304,10 +304,10 @@ class Draft:
         template = collections.OrderedDict()
         for e in entries:
             name = e["name"]
-            if name == "TUNNEL_TOKEN" or name.startswith("BERTHY_"):
-                self.todo(where, "env %s is reserved in Berthy; rename the variable" % name, "blocker")
+            if name == "TUNNEL_TOKEN" or name.startswith("KEDGR_"):
+                self.todo(where, "env %s is reserved in Kedgr; rename the variable" % name, "blocker")
             if not ENV_NAME.match(name):
-                self.todo(where, "env %s is not a valid variable name for Berthy; rename it in the app" % name, "blocker")
+                self.todo(where, "env %s is not a valid variable name for Kedgr; rename it in the app" % name, "blocker")
                 continue
             refs = e.get("dokploy_refs") or []
             above = ["was %s in Dokploy" % ", ".join("${{%s}}" % r for r in refs)] if refs else []
@@ -325,7 +325,7 @@ class Draft:
                 self.need(sname, "%s env %s" % (where, name))
                 if val is not None and self.rewrite_hosts(val) != val:
                     self.extra_secret_values[sname] = self.rewrite_hosts(val)
-                    self.note(where, "secret %s names a Dokploy service; berthy-secrets.env has the value with the Berthy alias" % sname)
+                    self.note(where, "secret %s names a Dokploy service; kedgr-secrets.env has the value with the Kedgr alias" % sname)
                 item = name if sname == name else {name: sname}
                 secret.append(N(item, above=above) if above else item)
                 continue
@@ -334,7 +334,7 @@ class Draft:
                 continue
             new = self.rewrite_hosts(val)
             if new != val:
-                above = above + ["was %s on Dokploy (service names became Berthy aliases)" % json.dumps(val)]
+                above = above + ["was %s on Dokploy (service names became Kedgr aliases)" % json.dumps(val)]
             if "\n" in new:
                 plain[name] = N(new, comment=self.todo(where, "%s has line breaks; check it" % name))
             else:
@@ -398,7 +398,7 @@ class Draft:
         else:
             guess = "ghcr.io/%s/%s" % (src.get("owner") or "OWNER", src.get("repository") or name) if src.get("type") == "github" else "registry.example.com/%s" % name
             app["image"] = N(guess.lower(), comment=self.todo(
-                where, "Dokploy builds this app from %s (%s); Berthy deploys images only. Add a CI job that builds and pushes it, then set image" % (
+                where, "Dokploy builds this app from %s (%s); Kedgr deploys images only. Add a CI job that builds and pushes it, then set image" % (
                     src.get("type"), src.get("build_type") or "dockerfile"), "blocker"))
         ba = a.get("build_args") or {}
         names = [x["name"] if isinstance(x, dict) else str(x) for x in (ba.get("args") or []) + (ba.get("secrets") or [])] if isinstance(ba, dict) else             [x["name"] if isinstance(x, dict) else str(x) for x in ba]
@@ -451,10 +451,10 @@ class Draft:
         if rr:
             r["resources"] = rr
         if res.get("cpu_reservation") or res.get("memory_reservation"):
-            self.note(where, "Dokploy set CPU or memory reservations; Berthy has limits only")
+            self.note(where, "Dokploy set CPU or memory reservations; Kedgr has limits only")
         if docker.get("update_order") == "start-first" and rw:
             app["deploy"] = N(collections.OrderedDict([("order", "start-first")]), above=[
-                "Dokploy updated this service start-first. With a read-write volume Berthy",
+                "Dokploy updated this service start-first. With a read-write volume Kedgr",
                 "defaults to stop-first; keep start-first only if two versions may write it at once."])
             self.todo(where, "decide deploy.order: start-first keeps Dokploy's behaviour, stop-first is safer for the volume")
         app["roles"] = collections.OrderedDict([(role, r)])
@@ -496,20 +496,20 @@ class Draft:
             if d.get("host") and d.get("enabled", True) is not False:
                 hosts.append(d["host"])
                 if d.get("path") not in (None, "", "/") or d.get("internal_path") not in (None, "", "/") or d.get("strip_path"):
-                    self.todo(where, "domain %s routes a path (%s); Berthy routes whole hostnames" % (d["host"], d.get("path")))
+                    self.todo(where, "domain %s routes a path (%s); Kedgr routes whole hostnames" % (d["host"], d.get("path")))
                 if d.get("middlewares") or d.get("forward_auth"):
-                    self.todo(where, "domain %s uses Traefik middlewares or forward auth; Berthy has no equivalent" % d["host"])
+                    self.todo(where, "domain %s uses Traefik middlewares or forward auth; Kedgr has no equivalent" % d["host"])
         for cf in self.inv.get("cloudflared") or []:
             for r in cf.get("routes") or []:
                 t = r.get("target") or {}
                 if r.get("hostname") and t.get("owner") == a["app_name"] and r["hostname"] not in hosts:
                     hosts.append(r["hostname"])
                     if r.get("path"):
-                        self.todo(where, "tunnel route %s has path %s; Berthy routes whole hostnames" % (r["hostname"], r["path"]))
+                        self.todo(where, "tunnel route %s has path %s; Kedgr routes whole hostnames" % (r["hostname"], r["path"]))
         if a.get("redirects"):
-            self.todo(where, "%d Traefik redirect(s); Berthy has none: use a Cloudflare redirect rule" % len(a["redirects"]))
+            self.todo(where, "%d Traefik redirect(s); Kedgr has none: use a Cloudflare redirect rule" % len(a["redirects"]))
         if a.get("basic_auth_users"):
-            self.todo(where, "basic auth users %s; Berthy has none: use Cloudflare Access or the app" % ", ".join(a["basic_auth_users"]))
+            self.todo(where, "basic auth users %s; Kedgr has none: use Cloudflare Access or the app" % ", ".join(a["basic_auth_users"]))
         self.hostnames[name] = hosts
         return hosts
 
@@ -523,7 +523,7 @@ class Draft:
         if a.get("preview_deployments"):
             self.note(where, "preview deployments are not carried over")
         for p in a.get("ports") or []:
-            self.note(where, "Dokploy published %s:%s (%s); the draft drops it, Berthy publishes no ports" % (p.get("published"), p.get("target"), p.get("mode")))
+            self.note(where, "Dokploy published %s:%s (%s); the draft drops it, Kedgr publishes no ports" % (p.get("published"), p.get("target"), p.get("mode")))
 
     def depends_on(self, name, item):
         deps = []
@@ -562,7 +562,7 @@ class Draft:
         name = self.app_of[c["app_name"]]
         where = "app %s" % name
         if c.get("type") == "stack":
-            self.todo(where, "Dokploy deployed this as a Swarm stack (docker stack deploy). A Berthy Compose app runs docker compose; check deploy: keys and overlay networks, or turn the services into image apps", "blocker")
+            self.todo(where, "Dokploy deployed this as a Swarm stack (docker stack deploy). A Kedgr Compose app runs docker compose; check deploy: keys and overlay networks, or turn the services into image apps", "blocker")
         doc, origin = self.load_compose(c)
         aliases = collections.defaultdict(list)
         for s in c.get("services") or []:
@@ -592,18 +592,18 @@ class Draft:
             self.note(where, "Dokploy fetched the Compose file from %s %s/%s (%s); the draft copies the deployed file" % (
                 c["source"].get("type"), c["source"].get("owner"), c["source"].get("repository"), c["source"].get("compose_path")))
         if any(s.get("containers") for s in c.get("services") or []):
-            self.todo(where, "the first deploy replaces Dokploy's containers of project %s (networks, ports and labels change), so it plans a recreate: `berthy deploy %s -e %s --allow-recreate` with an admin token. `--adopt` refuses because the configuration differs. Between this deploy and the next app's, apps still on Dokploy lose this one's old names" % (
+            self.todo(where, "the first deploy replaces Dokploy's containers of project %s (networks, ports and labels change), so it plans a recreate: `kedgr deploy %s -e %s --allow-recreate` with an admin token. `--adopt` refuses because the configuration differs. Between this deploy and the next app's, apps still on Dokploy lose this one's old names" % (
                 c["project_name"], name, self.env), "cutover")
         if c.get("auto_deploy"):
-            self.todo(where, "Dokploy autodeploy is on for this Compose app. Turn it off before the cutover: a push would redeploy project %s under Berthy's feet" % c["project_name"], "cutover")
+            self.todo(where, "Dokploy autodeploy is on for this Compose app. Turn it off before the cutover: a push would redeploy project %s under Kedgr's feet" % c["project_name"], "cutover")
         if c.get("domains"):
             for d in c["domains"]:
-                self.todo(where, "domain %s on service %s: Berthy gives hostnames to image roles only" % (d.get("host"), d.get("service_name")), "blocker")
+                self.todo(where, "domain %s on service %s: Kedgr gives hostnames to image roles only" % (d.get("host"), d.get("service_name")), "blocker")
         for cf in self.inv.get("cloudflared") or []:
             for r in cf.get("routes") or []:
                 t = r.get("target") or {}
                 if r.get("hostname") and t.get("owner") == c["app_name"]:
-                    self.todo(where, "tunnel route %s reaches service %s via %s; Berthy gives hostnames to image roles only" % (
+                    self.todo(where, "tunnel route %s reaches service %s via %s; Kedgr gives hostnames to image roles only" % (
                         r["hostname"], t.get("service"), t.get("via")), "blocker")
         self.apps[name] = app
         self.schedules_to_jobs(c, name, where, image=False)
@@ -623,7 +623,7 @@ class Draft:
         for k in list(top_vols):
             v = top_vols[k] or {}
             if (v.get("name") or "").startswith(c["project_name"] + "_"):
-                v.pop("name")  # Compose's default name; Berthy derives it from project_name
+                v.pop("name")  # Compose's default name; Kedgr derives it from project_name
             if not v.get("external"):
                 info["named_volumes"] = True
             top_vols[k] = v
@@ -639,19 +639,19 @@ class Draft:
             if "ports" in s:
                 ports = s.pop("ports")
                 self.note(sw, "published ports %s dropped" % json.dumps(ports))
-                self.todo(sw, "the service published %s. Check that nothing outside Docker (a tunnel route, a firewall rule, a bookmark) still needs it; Berthy refuses a port on all interfaces, a 127.0.0.1 binding is allowed" % json.dumps(ports))
+                self.todo(sw, "the service published %s. Check that nothing outside Docker (a tunnel route, a firewall rule, a bookmark) still needs it; Kedgr refuses a port on all interfaces, a 127.0.0.1 binding is allowed" % json.dumps(ports))
             if "build" in s:
                 s.pop("build")
                 if not s.get("image"):
                     s["image"] = "TODO"
-                self.todo(sw, "the service had build:. Berthy deploys images only: build and push it in CI, then set image", "blocker")
+                self.todo(sw, "the service had build:. Kedgr deploys images only: build and push it in CI, then set image", "blocker")
             if s.get("env_file"):
                 self.todo(sw, "env_file reads a host file; move the values to the manifest's env (an admin token could also deploy it)", "blocker")
             for v in s.get("volumes") or []:
                 src = v.get("source") if isinstance(v, dict) else str(v).split(":")[0]
                 typ = v.get("type") if isinstance(v, dict) else ("bind" if src.startswith((".", "/", "~")) else "volume")
                 if typ == "bind":
-                    self.todo(sw, "bind mount %s: Berthy refuses a path inside its Compose directory and needs an admin token for a host path" % src, "blocker")
+                    self.todo(sw, "bind mount %s: Kedgr refuses a path inside its Compose directory and needs an admin token for a host path" % src, "blocker")
             for flag in ("privileged", "network_mode", "pid", "ipc", "cap_add", "devices", "security_opt"):
                 if s.get(flag):
                     self.todo(sw, "%s needs an admin token to deploy" % flag)
@@ -682,7 +682,7 @@ class Draft:
                 b = collections.OrderedDict()
                 if al:
                     b["aliases"] = al
-                nets["berthy"] = b or None
+                nets["kedgr"] = b or None
             s["networks"] = nets
             if "logging" not in s:
                 s["logging"] = LOGGING
@@ -690,7 +690,7 @@ class Draft:
             for n in dokploy_nets:
                 doc["networks"].pop(n, None)
         doc.setdefault("networks", collections.OrderedDict())
-        doc["networks"]["berthy"] = collections.OrderedDict([("external", True), ("name", "${BERTHY_NETWORK}")])
+        doc["networks"]["kedgr"] = collections.OrderedDict([("external", True), ("name", "${KEDGR_NETWORK}")])
         out = collections.OrderedDict()
         for k in ("services", "volumes", "networks"):
             if doc.get(k):
@@ -702,7 +702,7 @@ class Draft:
 
     def compose_yaml(self, doc, name):
         # Compose reads null and {} the same; emit them the way people write them.
-        header = ["Compose file for Berthy app %s, drafted by dokploy-draft from the Dokploy export." % name,
+        header = ["Compose file for Kedgr app %s, drafted by dokploy-draft from the Dokploy export." % name,
                   "Read MIGRATION.md before the first deploy."]
         return dump(clean(doc), header)
 
@@ -739,25 +739,25 @@ class Draft:
         if compose_env:
             svc["environment"] = compose_env
         svc["volumes"] = ["data:%s" % (mount.get("mount_path") or "/var/lib/postgresql/data")]
-        svc["networks"] = collections.OrderedDict([("berthy", collections.OrderedDict([("aliases", [name])]))])
+        svc["networks"] = collections.OrderedDict([("kedgr", collections.OrderedDict([("aliases", [name])]))])
         svc["logging"] = LOGGING
         doc = collections.OrderedDict([
             ("services", collections.OrderedDict([(kind, svc)])),
             ("volumes", collections.OrderedDict([("data", collections.OrderedDict([("external", True), ("name", vol)]))])),
-            ("networks", collections.OrderedDict([("berthy", collections.OrderedDict([("external", True), ("name", "${BERTHY_NETWORK}")]))])),
+            ("networks", collections.OrderedDict([("kedgr", collections.OrderedDict([("external", True), ("name", "${KEDGR_NETWORK}")]))])),
         ])
         fname = "%s.yml" % name
         self.compose_files[fname] = dump(doc, [
-            "Compose file for Berthy app %s: Dokploy %s %s, drafted by dokploy-draft." % (name, kind, d["app_name"]),
+            "Compose file for Kedgr app %s: Dokploy %s %s, drafted by dokploy-draft." % (name, kind, d["app_name"]),
             "It mounts Dokploy's volume %s as an external volume, so the data stays where it is." % vol,
             "STOP THE DOKPLOY SERVICE %s BEFORE THE FIRST DEPLOY: two servers on one data folder corrupt it." % d["app_name"]])
         app = collections.OrderedDict([("kind", "compose"), ("file", fname), ("stateful", True)])
         if env:
             app["env"] = env
         self.apps[name] = app
-        self.todo(where, "stop Dokploy's %s service %s before Berthy's first deploy of %s: both would open volume %s" % (kind, d["app_name"], name, vol), "cutover")
+        self.todo(where, "stop Dokploy's %s service %s before Kedgr's first deploy of %s: both would open volume %s" % (kind, d["app_name"], name, vol), "cutover")
         if d.get("external_port"):
-            self.todo(where, "Dokploy published the database on host port %s; Berthy does not. Check who connects from outside" % d["external_port"])
+            self.todo(where, "Dokploy published the database on host port %s; Kedgr does not. Check who connects from outside" % d["external_port"])
         for b in d.get("database_backups") or []:
             self.db_backup(b, d, name, kind, where)
         for vb in d.get("volume_backups") or []:
@@ -788,7 +788,7 @@ class Draft:
         keep = b.get("keep_latest")
         bk["retention"] = collections.OrderedDict([("keep", int(keep) if keep else "all")])
         self.backups[ident("%s-dump" % name, "db-dump")] = N(bk, above=["Replaces Dokploy's %s backup of %s (prefix %s)." % (kind, b.get("database"), b.get("prefix"))])
-        self.note(where, "a Berthy command backup stores the dump under <project>/<env>/%s/command; Dokploy's old dumps stay where they are" % name)
+        self.note(where, "a Kedgr command backup stores the dump under <project>/<env>/%s/command; Dokploy's old dumps stay where they are" % name)
 
     # -- schedules, backups, destinations --------------------------------------
 
@@ -839,7 +839,7 @@ class Draft:
             tz = s.get("timezone")
             job["schedule"] = N(s["cron"], comment="Dokploy ran it in %s" % (tz or "UTC"))
             if tz and tz != "UTC":
-                self.todo(jw, "Dokploy ran this schedule in %s; Berthy reads every schedule in the manifest's timezone" % tz)
+                self.todo(jw, "Dokploy ran this schedule in %s; Kedgr reads every schedule in the manifest's timezone" % tz)
             job["command"] = [shell, "-c", cmd]
             above = ["Was Dokploy schedule %r." % s.get("name")]
             if re.search(r"\bfind\b.*(-delete|-exec\s+rm)|\brm\s+-", cmd):
@@ -869,7 +869,7 @@ class Draft:
                         x["endpoint"] = d["endpoint"].rstrip("/")
                     if d.get("endpoint") and ".r2.cloudflarestorage.com" in d["endpoint"]:
                         # Dokploy stores the bucket's location hint (for example "OC") as the region.
-                        # R2's S3 API takes "auto", and Berthy refuses the hint as a region.
+                        # R2's S3 API takes "auto", and Kedgr refuses the hint as a region.
                         x["region"] = "auto"
                     elif d.get("region"):
                         x["region"] = d["region"]
@@ -879,7 +879,7 @@ class Draft:
                     self.need(d["access_key_secret"], "destination %s" % name)
                     self.need(d["secret_key_secret"], "destination %s" % name)
                     if d.get("additional_flags"):
-                        self.todo("destination %s" % name, "Dokploy passed rclone flags %s; Berthy has none" % d["additional_flags"])
+                        self.todo("destination %s" % name, "Dokploy passed rclone flags %s; Kedgr has none" % d["additional_flags"])
                     if d.get("encryption_enabled"):
                         self.todo("destination %s" % name, "Dokploy encrypted backups to this destination; consider backups.<name>.encrypt")
                     self.destinations[name] = x
@@ -913,7 +913,7 @@ class Draft:
             above = ["Replaces Dokploy's volume backup %r of %s. Objects go under" % (vb.get("name"), vb["volume_name"]),
                      "%s/%s/%s/%s/ in the bucket; Dokploy's old archives stay where they are." % (self.project, self.env, name, vol)]
             if vb.get("turn_off"):
-                above.append("Dokploy stopped the service during the backup; Berthy archives the volume while it runs.")
+                above.append("Dokploy stopped the service during the backup; Kedgr archives the volume while it runs.")
                 self.todo(bw, "Dokploy stopped the service for this backup; check that a live archive is consistent")
             bname = ident("%s-%s" % (name, vol), "backup")
             self.backups[bname] = N(bk, above=above)
@@ -939,7 +939,7 @@ class Draft:
             "the first deploy needs --replace-existing (admin token) to take them over."])
         self.todo("ingress", "the first deploy of an app with hostnames needs --replace-existing and an admin token; the old tunnel stops serving those hostnames at that moment", "cutover")
         if cf and cf[0].get("tunnel_name") == "%s-%s" % (self.project, self.env):
-            self.todo("ingress", "tunnel %s already exists, so Berthy adopts it and its connector joins the old one %s. The old connector cannot resolve Berthy's service names, so requests it takes fail: stop it as soon as `berthy ingress status` shows Berthy's connector healthy" % (
+            self.todo("ingress", "tunnel %s already exists, so Kedgr adopts it and its connector joins the old one %s. The old connector cannot resolve Kedgr's service names, so requests it takes fail: stop it as soon as `kedgr ingress status` shows Kedgr's connector healthy" % (
                 cf[0]["tunnel_name"], cf[0].get("name")), "cutover")
         for c in cf:
             if c.get("network_mode") == "host":
@@ -958,8 +958,8 @@ class Draft:
                 self.inv["compose"].remove(c)
         self.plan_names()
         for c in skipped:
-            self.note("compose %s" % c["app_name"], "a cloudflared connector; Berthy's managed ingress replaces it, so it is not drafted")
-            self.todo("compose %s" % c["app_name"], "stop Dokploy's connector %s once `berthy ingress status` shows Berthy's connector healthy" % c["app_name"], "cutover")
+            self.note("compose %s" % c["app_name"], "a cloudflared connector; Kedgr's managed ingress replaces it, so it is not drafted")
+            self.todo("compose %s" % c["app_name"], "stop Dokploy's connector %s once `kedgr ingress status` shows Kedgr's connector healthy" % c["app_name"], "cutover")
         for c in self.inv["compose"]:
             self.compose_app(c)
         for d in self.inv["databases"]:
@@ -1015,14 +1015,14 @@ class Draft:
     def global_checks(self):
         d = self.inv.get("dokploy") or {}
         if d.get("docker_cleanup_enabled"):
-            self.todo("host", "Dokploy's daily Docker cleanup is on (23:50): it prunes unused images, which removes Berthy's rollback images. Turn it off in Dokploy while both run on this host", "cutover")
+            self.todo("host", "Dokploy's daily Docker cleanup is on (23:50): it prunes unused images, which removes Kedgr's rollback images. Turn it off in Dokploy while both run on this host", "cutover")
         for a in self.inv["applications"]:
             if a.get("schedules") or a.get("volume_backups"):
                 self.todo("app %s" % self.app_of[a["app_name"]], "turn off Dokploy's schedules and volume backups of %s at the cutover, or both run" % a["app_name"], "cutover")
             if a.get("auto_deploy") and a["source"].get("type") != "docker":
                 self.todo("app %s" % self.app_of[a["app_name"]], "turn off Dokploy autodeploy of %s" % a["app_name"], "cutover")
         for c in self.inv["compose"]:
-            self.todo("app %s" % self.app_of[c["app_name"]], "never Stop or Delete %s in Dokploy after the cutover: Dokploy runs docker compose -p %s stop/down, which hits Berthy's containers; Delete with volumes removes the data" % (c["app_name"], c["project_name"]), "cutover")
+            self.todo("app %s" % self.app_of[c["app_name"]], "never Stop or Delete %s in Dokploy after the cutover: Dokploy runs docker compose -p %s stop/down, which hits Kedgr's containers; Delete with volumes removes the data" % (c["app_name"], c["project_name"]), "cutover")
             if c.get("schedules") or c.get("volume_backups"):
                 self.todo("app %s" % self.app_of[c["app_name"]], "turn off Dokploy's schedules and volume backups of %s at the cutover" % c["app_name"], "cutover")
         for w in self.inv.get("warnings") or []:
@@ -1036,7 +1036,7 @@ class Draft:
         if self.values is None:
             return None, []
         lines = ["# Secrets the draft manifest reads, from the Dokploy export.",
-                 "# Check it, then: berthy secret import -e %s --dry-run < berthy-secrets.env" % self.env,
+                 "# Check it, then: kedgr secret import -e %s --dry-run < kedgr-secrets.env" % self.env,
                  "# Registry passwords and CLOUDFLARE_API_TOKEN are not here.", ""]
         missing = []
         for name, origin in self.needed_secrets.items():
@@ -1050,16 +1050,16 @@ class Draft:
 
     def migration_md(self, missing, wrote_secrets):
         inv = self.inv
-        out = ["# Migration of Dokploy project %s (%s) to Berthy" % (inv["project"]["name"], inv["environment"]["name"]), "",
+        out = ["# Migration of Dokploy project %s (%s) to Kedgr" % (inv["project"]["name"], inv["environment"]["name"]), "",
                "Drafted by dokploy-draft %s from an export of Dokploy %s taken at %s." % (
                    TOOL_VERSION, (inv.get("dokploy") or {}).get("version"), inv.get("exported_at")),
-               "Berthy project `%s`, environment `%s`." % (self.project, self.env), ""]
-        out += ["## What became what", "", "| Dokploy | Berthy |", "|---|---|"]
+               "Kedgr project `%s`, environment `%s`." % (self.project, self.env), ""]
+        out += ["## What became what", "", "| Dokploy | Kedgr |", "|---|---|"]
         for a in inv["applications"]:
             n = self.app_of[a["app_name"]]
             out.append("| application `%s` | image app `%s`, role `%s`, alias `%s-%s` |" % (a["app_name"], n, self.role_of[n], n, self.role_of[n]))
         for c in inv["compose"]:
-            out.append("| compose `%s` | Compose app `%s`, file `.berthy/%s.yml`, project name kept |" % (c["app_name"], self.app_of[c["app_name"]], self.app_of[c["app_name"]]))
+            out.append("| compose `%s` | Compose app `%s`, file `.kedgr/%s.yml`, project name kept |" % (c["app_name"], self.app_of[c["app_name"]], self.app_of[c["app_name"]]))
         for d in inv["databases"]:
             out.append("| %s `%s` | Compose app `%s` on the same volume |" % (d["kind"], d["app_name"], self.app_of[d["app_name"]]))
         for (old_app, old), new in self.volume_map.items():
@@ -1080,17 +1080,17 @@ class Draft:
         out.append("")
         out += ["## Secrets", ""]
         if wrote_secrets:
-            out.append("`berthy-secrets.env` (mode 0600) holds the %d secrets the manifest reads. Check it, then import it:" % (len(self.needed_secrets) - len(missing)))
-            out += ["", "    berthy secret import -e %s --dry-run < berthy-secrets.env" % self.env,
-                    "    berthy secret import -e %s < berthy-secrets.env" % self.env, "",
-                    "From PowerShell, use PowerShell 7 (`Get-Content -Raw berthy-secrets.env | berthy secret import -e %s`)," % self.env,
-                    "which pipes UTF-8; Berthy accepts the CRLF it adds. Delete the file afterwards."]
+            out.append("`kedgr-secrets.env` (mode 0600) holds the %d secrets the manifest reads. Check it, then import it:" % (len(self.needed_secrets) - len(missing)))
+            out += ["", "    kedgr secret import -e %s --dry-run < kedgr-secrets.env" % self.env,
+                    "    kedgr secret import -e %s < kedgr-secrets.env" % self.env, "",
+                    "From PowerShell, use PowerShell 7 (`Get-Content -Raw kedgr-secrets.env | kedgr secret import -e %s`)," % self.env,
+                    "which pipes UTF-8; Kedgr accepts the CRLF it adds. Delete the file afterwards."]
         else:
-            out.append("The export ran without `--include-secrets`, so the draft has no values. Set each secret with `berthy secret set`.")
+            out.append("The export ran without `--include-secrets`, so the draft has no values. Set each secret with `kedgr secret set`.")
         if missing:
             out += ["", "Not in the file (no value, empty, or with line breaks; set them by hand): %s." % ", ".join("`%s`" % m for m in missing)]
         for host, r in self.registries.items():
-            out += ["", "Registry password `%s` for %s: `berthy secret set %s --registry %s -e %s`, value in the export's `secrets/registry/%s`." % (
+            out += ["", "Registry password `%s` for %s: `kedgr secret set %s --registry %s -e %s`, value in the export's `secrets/registry/%s`." % (
                 r["password_secret"], host, r["password_secret"], host, self.env, r["password_secret"])]
         if any(self.hostnames.values()):
             out += ["", "`CLOUDFLARE_API_TOKEN`: a Cloudflare API token for managed ingress. The export does not have one."]
@@ -1129,11 +1129,11 @@ def split_image(ref):
 
 
 def parse_args(argv):
-    p = argparse.ArgumentParser(prog="dokploy-draft", description="Draft a Berthy manifest from a dokploy-export folder.")
+    p = argparse.ArgumentParser(prog="dokploy-draft", description="Draft a Kedgr manifest from a dokploy-export folder.")
     p.add_argument("export_dir")
     p.add_argument("--out", required=True, help="folder to write; must not exist or be empty")
-    p.add_argument("--project", help="Berthy project name (default: the Dokploy project name, lowercase, letters and digits)")
-    p.add_argument("--env", help="Berthy environment name (default: prod for Dokploy's production, else its name)")
+    p.add_argument("--project", help="Kedgr project name (default: the Dokploy project name, lowercase, letters and digits)")
+    p.add_argument("--env", help="Kedgr environment name (default: prod for Dokploy's production, else its name)")
     p.add_argument("--no-yaml", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--version", action="version", version="dokploy-draft " + TOOL_VERSION)
     return p.parse_args(argv)
@@ -1147,25 +1147,25 @@ def main(argv=None):
             raise Fatal("%s is not a dokploy-export/1 inventory" % args.export_dir)
         project = args.project or re.sub(r"[^a-z0-9]", "", inv["project"]["name"].lower())[:63]
         if not IDENT.match(project or ""):
-            raise Fatal("project name %r is not valid for Berthy; pass --project" % project)
+            raise Fatal("project name %r is not valid for Kedgr; pass --project" % project)
         envn = args.env or ("prod" if inv["environment"]["name"] == "production" else ident(inv["environment"]["name"], "prod"))
         if os.path.exists(args.out) and os.listdir(args.out):
             raise Fatal("%s is not empty" % args.out)
         secrets = read_secrets(os.path.join(args.export_dir, "secrets", "secrets.env"))
         d = Draft(args.export_dir, inv, secrets, project, envn, use_yaml=not args.no_yaml)
         manifest = d.build()
-        header = ["Berthy manifest drafted by dokploy-draft %s from Dokploy project %r (%s)." % (TOOL_VERSION, inv["project"]["name"], inv["environment"]["name"]),
-                  "Read MIGRATION.md next to .berthy/ before the first deploy."]
-        write_file(os.path.join(args.out, ".berthy", "berthy.yml"), dump(manifest, header))
+        header = ["Kedgr manifest drafted by dokploy-draft %s from Dokploy project %r (%s)." % (TOOL_VERSION, inv["project"]["name"], inv["environment"]["name"]),
+                  "Read MIGRATION.md next to .kedgr/ before the first deploy."]
+        write_file(os.path.join(args.out, ".kedgr", "kedgr.yml"), dump(manifest, header))
         for fname, text in d.compose_files.items():
-            write_file(os.path.join(args.out, ".berthy", fname), text)
+            write_file(os.path.join(args.out, ".kedgr", fname), text)
         text, missing = d.secrets_text()
         if text is not None:
-            write_private(os.path.join(args.out, "berthy-secrets.env"), text)
+            write_private(os.path.join(args.out, "kedgr-secrets.env"), text)
         write_file(os.path.join(args.out, "MIGRATION.md"), d.migration_md(missing, text is not None))
         blockers = sum(1 for t in d.todos if t[0] == "blocker")
         print("wrote %s: %d app(s), %d job(s), %d backup(s); %d TODO(s), %d blocker(s). Read MIGRATION.md." % (
-            os.path.join(args.out, ".berthy"), len(d.apps), len(d.jobs), len(d.backups), len(d.todos), blockers))
+            os.path.join(args.out, ".kedgr"), len(d.apps), len(d.jobs), len(d.backups), len(d.todos), blockers))
         return 0
     except Fatal as e:
         print("dokploy-draft: %s" % e, file=sys.stderr)

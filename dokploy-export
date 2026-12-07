@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dokploy-export: collect what a Berthy migration needs about one Dokploy project.
+"""dokploy-export: collect what a Kedgr migration needs about one Dokploy project.
 
 Run it as root on the Linux box that hosts Dokploy. It is read-only on the box:
 it sends GET requests to the Dokploy API, runs read-only Docker commands
@@ -10,7 +10,7 @@ Secrets: environment values, registry passwords, S3 keys, database passwords
 and tunnel tokens never go to stdout or into inventory.json. The inventory
 keeps their names. With --include-secrets the values go to
 <out>/secrets/secrets.env (mode 0600), in the NAME=value format that
-`berthy secret import` reads.
+`kedgr secret import` reads.
 
 Needs: python3 (3.8 or newer, standard library only) and the docker CLI.
 See README.md for usage.
@@ -72,7 +72,7 @@ def slug(text, sep="-"):
 
 
 def env_name(text):
-    """A Berthy secret name: letters, digits and _, not starting with a digit."""
+    """A Kedgr secret name: letters, digits and _, not starting with a digit."""
     s = re.sub(r"[^A-Za-z0-9_]", "_", text or "")
     if not s or s[0].isdigit():
         s = "_" + s
@@ -298,7 +298,7 @@ class SecretBook:
 
     def _fresh_name(self, name, prefix):
         base = env_name(name)
-        if base in self.RESERVED or base.upper().startswith("BERTHY_"):
+        if base in self.RESERVED or base.upper().startswith("KEDGR_"):
             base = env_name("DOKPLOY_" + base)
         candidates = [base]
         if prefix:
@@ -317,7 +317,7 @@ class SecretBook:
         """Store a value under a secret name and return the name.
 
         Values that look secret (strong) and are equal share one name, which is
-        what Berthy wants when two variables carry the same secret."""
+        what Kedgr wants when two variables carry the same secret."""
         if value is None or value == "":
             return None
         if share is None:
@@ -356,7 +356,7 @@ class SecretBook:
     def importable(self, name):
         v = self.entries[name]["value"]
         if "\n" in v or "\r" in v:
-            return False, "it has a line break; berthy secret import and secret set take one line"
+            return False, "it has a line break; kedgr secret import and secret set take one line"
         if len(v.encode("utf-8")) > SECRET_LIMIT:
             return False, "it is longer than 64 KiB"
         return True, None
@@ -1598,10 +1598,10 @@ class Exporter:
     def write_secrets(self, out, project, env):
         lines = [
             "# dokploy-export: secret values of Dokploy project %r, environment %r." % (project.get("name"), env.get("name")),
-            "# One NAME=value line per secret: the format `berthy secret import` reads on standard input.",
+            "# One NAME=value line per secret: the format `kedgr secret import` reads on standard input.",
             "# The comment above each line says where the value came from.",
-            "# Registry passwords are not here: they need `berthy secret set NAME --registry HOST` (see secrets/registry/).",
-            "# Keep this file private and delete it once the secrets are stored in Berthy.",
+            "# Registry passwords are not here: they need `kedgr secret set NAME --registry HOST` (see secrets/registry/).",
+            "# Keep this file private and delete it once the secrets are stored in Kedgr.",
             "",
         ]
         skipped = []
@@ -1763,7 +1763,7 @@ def list_projects(api):
 def parse_args(argv):
     p = argparse.ArgumentParser(
         prog="dokploy-export",
-        description="Collect what a Berthy migration needs about one Dokploy project. Read-only on the box.")
+        description="Collect what a Kedgr migration needs about one Dokploy project. Read-only on the box.")
     p.add_argument("--project", help="Dokploy project name (case-insensitive) or id")
     p.add_argument("--environment", help="Dokploy environment name or id; needed when several hold services")
     p.add_argument("--out", help="output directory to create (default: ./dokploy-export-<project>-<time>)")
@@ -1772,7 +1772,7 @@ def parse_args(argv):
     p.add_argument("--api-key-file", help="read the API key from this file instead of $DOKPLOY_API_KEY")
     p.add_argument("--insecure", action="store_true", help="do not verify the TLS certificate of --url")
     p.add_argument("--include-secrets", action="store_true",
-                   help="also write secret values to <out>/secrets/ (mode 0600) for berthy secret import")
+                   help="also write secret values to <out>/secrets/ (mode 0600) for kedgr secret import")
     p.add_argument("--no-docker", action="store_true", help="read only the Dokploy API")
     p.add_argument("--no-sizes", action="store_true", help="do not measure volume sizes with du")
     p.add_argument("--list", action="store_true", help="list projects, environments and services, then exit")

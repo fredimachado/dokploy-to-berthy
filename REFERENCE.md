@@ -1,14 +1,14 @@
-# How dokploy-to-berthy works
+# How dokploy-to-kedgr works
 
-This is the background for the two scripts: where each piece of information comes from, how Dokploy concepts map to Berthy, and what still needs a person. The README has the step-by-step instructions.
+This is the background for the two scripts: where each piece of information comes from, how Dokploy concepts map to Kedgr, and what still needs a person. The README has the step-by-step instructions.
 
-It is based on the Dokploy v0.31.8 source (the `Dokploy/dokploy` repository at that tag), the Berthy v1.0.0 CLI and Berthy's user guide. The export has also run against a live Dokploy v0.30.5 server (see "How the tools were tested").
+It is based on the Dokploy v0.31.8 source (the `Dokploy/dokploy` repository at that tag), the Kedgr v2.0.0 CLI and Kedgr's user guide. The export has also run against a live Dokploy v0.30.5 server (see "How the tools were tested").
 
 ## Short version
 
 Read the Dokploy API for the model, Docker on the box for what actually runs, and `/etc/dokploy` for the Compose files Dokploy deployed. Don't read Dokploy's Postgres. Since v0.29.12 the env columns are encrypted there, and the API returns them decrypted anyway.
 
-`dokploy-export` does that for one project and keeps secret values out of everything except a 0600 folder. `dokploy-draft` turns the result into a `.berthy/` draft plus a `MIGRATION.md` checklist. The draft passes `berthy config validate`, and its checklist lists the decisions and cutover steps that stay with you.
+`dokploy-export` does that for one project and keeps secret values out of everything except a 0600 folder. `dokploy-draft` turns the result into a `.kedgr/` draft plus a `MIGRATION.md` checklist. The draft passes `kedgr config validate`, and its checklist lists the decisions and cutover steps that stay with you.
 
 ## Data sources
 
@@ -85,8 +85,8 @@ Not used. Since v0.29.12 the env columns (application env, build args and secret
 ## Pitfalls found in Dokploy's source
 
 - Volume and database backups are scheduled with node-schedule without a time zone, so they run in the Dokploy process's zone: UTC unless the `dokploy` service sets `TZ`. Application and Compose schedules use their own `timezone`, UTC when empty.
-- Docker cleanup is on by default and runs daily at 23:50. It runs `container prune`, `image prune --all`, `builder prune` and `system prune --all`. Volumes are spared. On a box shared with Berthy it deletes Berthy's rollback images.
-- Stopping a Compose app runs `docker compose -p <appName> stop`. Deleting it runs `compose down`, with `--volumes` when "delete volumes" is ticked, then removes its folder. If Berthy reuses the project name, Dokploy acts on Berthy's containers and data.
+- Docker cleanup is on by default and runs daily at 23:50. It runs `container prune`, `image prune --all`, `builder prune` and `system prune --all`. Volumes are spared. On a box shared with Kedgr it deletes Kedgr's rollback images.
+- Stopping a Compose app runs `docker compose -p <appName> stop`. Deleting it runs `compose down`, with `--volumes` when "delete volumes" is ticked, then removes its folder. If Kedgr reuses the project name, Dokploy acts on Kedgr's containers and data.
 - Autodeploy on push redeploys a Compose app with `--remove-orphans`.
 - Schedules run via `docker exec <container> <shell> -c <command>`, so `localhost` means the app's own container.
 - A volume backup tars the volume from an ubuntu helper and uploads it with rclone to `<prefix>/<appName>/<volume>-<time>.tar`. `turnOff` stops the service first.
@@ -100,17 +100,17 @@ Not used. Since v0.29.12 the env columns (application env, build args and secret
 3. Validate, import secrets, set the registry password and the Cloudflare token.
 4. Cut over one project at a time:
    - turn off Dokploy's autodeploy, schedules and backups for it;
-   - deploy with Berthy, using `--allow-recreate` for running stateful Compose apps and `--replace-existing` for hostnames;
+   - deploy with Kedgr, using `--allow-recreate` for running stateful Compose apps and `--replace-existing` for hostnames;
    - check the result;
-   - remove the app from Dokploy without deleting volumes. For a Compose app whose project name Berthy now uses, don't delete it in Dokploy at all (see the pitfalls above).
+   - remove the app from Dokploy without deleting volumes. For a Compose app whose project name Kedgr now uses, don't delete it in Dokploy at all (see the pitfalls above).
 
 Why: the API is the only complete source of the model (schedules, backups, destinations) and decrypts env. Docker is the truth for what runs, and a migration should copy what runs; the two together catch drift. Keeping the generator separate keeps the export strictly read-only on the server and lets the draft be re-run freely.
 
-## Mapping Dokploy to Berthy
+## Mapping Dokploy to Kedgr
 
-| Dokploy | Berthy | Notes |
+| Dokploy | Kedgr | Notes |
 |---|---|---|
-| Organization, users, SSH keys, certificates, notifications | nothing | Berthy alerts are set up separately. |
+| Organization, users, SSH keys, certificates, notifications | nothing | Kedgr alerts are set up separately. |
 | Server (local or remote) | one agent per server | Run the export on each server. |
 | Project | `project` | Lowercase letters, digits, `_`, `-`. |
 | Environment | `-e <env>`, overlay files | |
@@ -136,10 +136,10 @@ Why: the API is the only complete source of the model (schedules, backups, desti
 | Volume backup | `backups.<name>.volume` | Stored under `<project>/<env>/<app>/<volume>/`. |
 | Database backup | `backups.<name>.command` (pg_dump etc.) | |
 | Destination | `destinations.<name>` (s3) | No rclone flags. |
-| Deployments, rollbacks, previews | Berthy release history | History starts fresh; no previews. |
-| Autodeploy | CI calling `berthy deploy` | |
+| Deployments, rollbacks, previews | Kedgr release history | History starts fresh; no previews. |
+| Autodeploy | CI calling `kedgr deploy` | |
 | Docker cleanup | turn it off in Dokploy | |
-| cloudflared by hand or as Compose | Berthy's managed connector | Not drafted. |
+| cloudflared by hand or as Compose | Kedgr's managed connector | Not drafted. |
 
 ## What can't be automated
 
@@ -155,12 +155,12 @@ Why: the API is the only complete source of the model (schedules, backups, desti
 
 Against a live server:
 
-- One export of a project with an image application and a Compose app, on Dokploy v0.30.5 (Ubuntu 22.04, Docker 28.3.3): API calls, Docker calls and the file reads under `/etc/dokploy`. The draft from it passes `berthy config validate`, after a fix that run found: Dokploy stores an R2 bucket's location hint (such as `OC`) as its region, and the draft now writes `auto` for R2.
+- One export of a project with an image application and a Compose app, on Dokploy v0.30.5 (Ubuntu 22.04, Docker 28.3.3): API calls, Docker calls and the file reads under `/etc/dokploy`. The draft from it passes `kedgr config validate`, after a fix that run found: Dokploy stores an R2 bucket's location hint (such as `OC`) as its region, and the draft now writes `auto` for R2.
 
 Locally:
 
 - 51 unit tests on Windows (Python 3.14) and WSL Ubuntu 20.04 (Python 3.8.10), with and without PyYAML. The 4 file-mode tests run only on POSIX.
-- `berthy config validate` v1.0.0 on both fixture drafts.
+- `kedgr config validate` v2.0.0 on both fixture drafts.
 - Compose 5.5.1 `config` and `config --hash`.
 - The HTTP client against a local fake server.
 
