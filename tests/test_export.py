@@ -128,7 +128,7 @@ class ExportCase(unittest.TestCase):
             self.assertRegex(name, r"^[A-Za-z_][A-Za-z0-9_]*$")
             self.assertNotEqual(value, "", name)
             self.assertNotEqual(name, "TUNNEL_TOKEN")
-            self.assertFalse(name.startswith("BERTHY_"), name)
+            self.assertFalse(name.startswith("KEDGR_"), name)
         listed = {n["name"] for n in self.inv["secrets"]["names"] if n["importable"]}
         self.assertEqual(listed, set(self.secrets))
 

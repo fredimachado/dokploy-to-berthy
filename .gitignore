@@ -8,5 +8,5 @@ __pycache__/
 /*-export/
 /*-draft/
 /migrations/
-berthy-secrets.env
+kedgr-secrets.env
 secrets/
