@@ -4,6 +4,7 @@ Run from the repository root:  python -m unittest discover -s tests -v
 `berthy config validate` runs when a berthy CLI is on PATH.
 """
 
+import json
 import os
 import shutil
 import stat
@@ -12,7 +13,7 @@ import sys
 import tempfile
 import unittest
 
-from test_export import FIXTURES, fixture_secrets, run_export
+from test_export import FIXTURES, fixture_secrets, read_secrets_env, run_export
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DRAFT = os.path.join(os.path.dirname(HERE), "dokploy-draft")
@@ -180,6 +181,8 @@ class ShopDraft(DraftCase):
         self.assertEqual(self.manifest["apps"]["web"]["env"]["template"]["DATABASE_URL"],
                          "postgresql://shop:${DB_DATABASE_PASSWORD}@db:5432/shop")
         self.assertEqual(self.manifest["backups"]["db-dump"]["retention"], {"keep": 7})
+        self.assertEqual(c["services"]["postgres"]["networks"], {"kedgr": {"aliases": ["db"]}})
+        self.assertEqual(c["networks"], {"kedgr": {"external": True, "name": "${KEDGR_NETWORK}"}})
 
     def test_connector_app_is_not_drafted(self):
         if self.manifest is None:
@@ -189,6 +192,32 @@ class ShopDraft(DraftCase):
 
     def test_blockers(self):
         self.assertIn("3 blocker(s)", self.res.stdout)
+
+
+class ReservedPrefix(unittest.TestCase):
+    def test_kedgr_prefix_is_rewritten_and_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shop = os.path.join(tmp, "shop")
+            shutil.copytree(os.path.join(FIXTURES, "shop"), shop)
+            app = os.path.join(shop, "api", "application.one__applicationId=app-shop-web.json")
+            with open(app, encoding="utf-8") as f:
+                data = json.load(f)
+            data["env"] = data["env"] + "\nKEDGR_MODE=fast"
+            with open(app, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            exp = os.path.join(tmp, "export")
+            res = run_export(shop, "Shop", exp, "--include-secrets")
+            self.assertEqual(res.returncode, 0, res.stderr)
+            secrets = read_secrets_env(os.path.join(exp, "secrets", "secrets.env"))
+            self.assertIn("DOKPLOY_KEDGR_MODE", secrets)
+            for name in secrets:
+                self.assertFalse(name.startswith("KEDGR_"), name)
+            out = os.path.join(tmp, "draft")
+            res = run_draft(exp, out)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            with open(os.path.join(out, "MIGRATION.md"), encoding="utf-8") as f:
+                md = f.read()
+            self.assertIn("env KEDGR_MODE is reserved in Kedgr", md)
 
 
 if __name__ == "__main__":
